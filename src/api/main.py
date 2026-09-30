@@ -2487,3 +2487,39 @@ async def publish_export_paper(request: ExportPaperRequest):
         headers={"Content-Disposition": f'attachment; filename="{safe_filename}.{ext}"'},
     )
 
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Empirical Evaluation & Benchmarking Endpoints (Doctoral Research Suite)
+# ──────────────────────────────────────────────────────────────────────────────
+
+@app.get("/benchmarks/run")
+@app.post("/benchmarks/run")
+async def run_all_benchmarks():
+    """Execute complete empirical evaluation suite across SciFact, Link Prediction, and Swanson Backtest."""
+    from ..benchmarks.runner import benchmark_runner
+    return await benchmark_runner.run_all()
+
+
+@app.get("/benchmarks/scifact")
+@app.post("/benchmarks/scifact")
+async def run_scifact_benchmark():
+    """Run SciFact scientific claim verification and contradiction benchmark."""
+    from ..benchmarks.scifact_eval import scifact_benchmark
+    return await scifact_benchmark.run_evaluation()
+
+
+@app.get("/benchmarks/link-prediction")
+@app.post("/benchmarks/link-prediction")
+async def run_link_prediction_benchmark():
+    """Run Knowledge Graph link prediction benchmark."""
+    from ..benchmarks.link_prediction_eval import link_prediction_benchmark
+    return await link_prediction_benchmark.run_evaluation()
+
+
+@app.get("/benchmarks/backtest")
+@app.post("/benchmarks/backtest")
+async def run_historical_backtest():
+    """Run Swanson's Undiscovered Public Knowledge historical discovery backtest."""
+    from ..benchmarks.backtesting import historical_backtest
+    return await historical_backtest.run_backtest()
+

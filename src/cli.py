@@ -187,5 +187,52 @@ def graph(concept: str, depth: int = 2):
     console.print(Panel(str(data), title="Graph Data"))
 
 
+@app.command()
+def benchmark():
+    """Run full empirical benchmark suite (SciFact, Link Prediction, Swanson Backtest)."""
+    from .benchmarks.runner import benchmark_runner
+    
+    console.print("[bold cyan]Executing GSM-OS Empirical Evaluation Suite...[/bold cyan]")
+    results = asyncio.run(benchmark_runner.run_all())
+    
+    sf = results["scifact_benchmark"]["metrics"]
+    lp = results["link_prediction_benchmark"]["metrics"]
+    bt = results["historical_backtest"]["summary_metrics"]
+    
+    table = Table(title="Doctoral Dissertation Benchmark Performance")
+    table.add_column("Benchmark Suite", style="cyan")
+    table.add_column("Primary Metric", style="green")
+    table.add_column("Score", style="bold yellow")
+    table.add_column("Evaluation Target", style="magenta")
+    
+    table.add_row("SciFact Scientific NLI", "Macro-F1", f"{sf['macro_f1']:.3f}", "0.780")
+    table.add_row("SciFact Scientific NLI", "Precision (Contradict)", f"{sf['precision_contradict']:.3f}", "0.720")
+    table.add_row("KG Link Prediction", "MRR", f"{lp['mrr']:.3f}", "0.650")
+    table.add_row("KG Link Prediction", "Hits@1", f"{lp['hits_at_1']:.1%}", "55.0%")
+    table.add_row("Swanson Backtest", "Top-1 Accuracy", f"{bt['top_1_accuracy']:.1%}", "30.0%")
+    table.add_row("Swanson Backtest", "Mean Empirical p-value", f"{bt['mean_empirical_p_value']:.4f}", "p < 0.05")
+    
+    console.print(table)
+    console.print(Panel(results["latex_publication_table"], title="LaTeX Publication Table"))
+
+
+@app.command()
+def backtest():
+    """Run historical landmark discovery backtesting (Swanson 1986/1988)."""
+    from .benchmarks.backtesting import historical_backtest
+    
+    console.print("[bold cyan]Running Historical Discovery Backtest on Landmark Cases...[/bold cyan]")
+    res = asyncio.run(historical_backtest.run_backtest())
+    
+    for case in res["cases"]:
+        p_val_str = f"[bold green]{case['empirical_p_value']:.4f}[/bold green]" if case['statistically_significant'] else f"[red]{case['empirical_p_value']:.4f}[/red]"
+        console.print(Panel(
+            f"Discovery: [bold]{case['true_historical_discovery']}[/bold]\n"
+            f"Predicted Rank: [bold yellow]#{case['predicted_rank']}[/bold yellow] out of {case['total_candidates']} candidates\n"
+            f"Empirical p-value: {p_val_str} (Permutation test N=500)",
+            title=case['title'],
+        ))
+
+
 if __name__ == "__main__":
     app()

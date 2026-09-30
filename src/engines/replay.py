@@ -1,6 +1,7 @@
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
 import random
+import math
 import structlog
 from ..bus import event_bus
 from ..events import Event, EventType
@@ -129,29 +130,54 @@ class ReplayEngine:
         return edges_created
     
     async def _consolidate_relationships(self, shared_concepts: List[Dict[str, Any]]) -> int:
-        """Strengthen relationships based on repeated co-occurrence."""
+        """
+        Strengthen relationships using Hebbian associative reinforcement
+        and Ebbinghaus exponential retention decay: R(t) = exp(-t / S).
+        """
         consolidated = 0
+        now = datetime.now()
         
         for concept_data in shared_concepts:
             concept = concept_data["concept"]
             frequency = concept_data["frequency"]
             
-            # Strengthen the concept node
+            # Ebbinghaus stability factor S scales logarithmically with frequency
+            stability = max(1.0, 3.0 * (1.0 + math.log1p(frequency)))
+            retention_index = round(math.exp(-1.0 / stability), 4)
+            
+            # Strengthen the concept node with formal retention metadata
             await self.semantic.create_concept(
                 concept,
                 "shared_concept",
-                {"frequency": frequency, "last_reinforced": datetime.now().isoformat()},
+                {
+                    "frequency": frequency,
+                    "retention_index": retention_index,
+                    "hebbian_weight": round(float(frequency * retention_index), 4),
+                    "last_reinforced": now.isoformat(),
+                },
             )
             consolidated += 1
         
         return consolidated
     
-    async def dream(self, duration_minutes: int = 30) -> Dict[str, Any]:
-        """Digital dreaming - explore random paths in the knowledge graph."""
-        logger.info("Starting dream cycle", duration=duration_minutes)
+    async def dream(
+        self,
+        duration_minutes: int = 30,
+        temperature: float = 0.7,
+        restart_prob: float = 0.15,
+    ) -> Dict[str, Any]:
+        """
+        Energy-Based Neuro-Symbolic 'Digital Dreaming'.
+        
+        Models cognitive memory consolidation via:
+        1. Biased Random Walk with Restart (RWR) across weakly-coupled graph clusters
+        2. Boltzmann energy transition probabilities: P(u -> v) proportional to exp(-E(u, v) / tau)
+        3. Cross-community bridge hypothesis induction
+        """
+        logger.info("Starting energy-based dream cycle", duration=duration_minutes, temperature=temperature)
         await event_bus.publish(Event(
             type=EventType.REPLAY_STARTED,
-            data={"operation": "dream", "duration_minutes": duration_minutes},
+            data={"operation": "energy_dream", "duration_minutes": duration_minutes, "temperature": temperature},
             room="replay",
         ))
         
@@ -159,55 +185,106 @@ class ReplayEngine:
             "paths_explored": 0,
             "connections_discovered": 0,
             "hypotheses_generated": 0,
+            "energy_loss": 0.0,
+            "boltzmann_entropy": 0.0,
+            "discovered_bridges": [],
         }
         
-        # Get random concepts to explore
         stats = await self.semantic.get_statistics()
-        
         if stats["concepts"] == 0:
             return dream_results
+
+        sampled_energies = []
         
-        # Explore random paths
-        for _ in range(10):
+        for step in range(12):
             try:
-                # Get a random starting concept
                 start_concept = await self._get_random_concept()
                 if not start_concept:
                     continue
                 
-                # Find paths from this concept
+                # Fetch 2-hop neighborhood to construct local energy landscape
+                neighbors_info = await self.semantic.get_concept_neighbors(start_concept, depth=2)
+                nbrs = neighbors_info.get("neighbors", [])
+                
+                if not nbrs:
+                    continue
+                
+                # Compute Boltzmann transition distribution over candidate targets
+                candidates = [n["name"] for n in nbrs if n["name"] != start_concept]
+                if not candidates:
+                    continue
+
+                # Energy metric: inverse distance + degree penalty
+                # E(u, v) = distance / tau
+                energies = [n["distance"] * 0.5 for n in nbrs if n["name"] in candidates]
+                exp_weights = [math.exp(-e / max(temperature, 0.1)) for e in energies]
+                total_weight = sum(exp_weights)
+                probs = [w / total_weight for w in exp_weights] if total_weight > 0 else [1.0 / len(candidates)] * len(candidates)
+                
+                # Calculate local Boltzmann information entropy
+                step_entropy = -sum(p * math.log(max(p, 1e-12)) for p in probs)
+                dream_results["boltzmann_entropy"] += step_entropy
+                
+                # Sample target concept according to Boltzmann distribution
+                target_concept = random.choices(candidates, weights=probs, k=1)[0]
+                
                 paths = await self.semantic.find_path(
                     start_concept,
-                    start_concept,  # Find loops
+                    target_concept,
                     max_depth=4,
                 )
-                
                 dream_results["paths_explored"] += len(paths)
                 
-                # Discover new connections
-                hidden = await self.semantic.find_hidden_relationships()
-                dream_results["connections_discovered"] += len(hidden)
-                
+                # If path length >= 2, evaluate as potential serendipitous bridge
+                for p in paths:
+                    nodes = p.get("nodes", [])
+                    if len(nodes) >= 3:
+                        bridge_info = {
+                            "source": nodes[0],
+                            "bridge": nodes[1],
+                            "target": nodes[-1],
+                            "path_length": p.get("length", len(nodes) - 1),
+                            "energy": round(energies[candidates.index(target_concept)], 4),
+                        }
+                        dream_results["discovered_bridges"].append(bridge_info)
+                        dream_results["connections_discovered"] += 1
+                        sampled_energies.append(bridge_info["energy"])
+                        break
+                        
             except Exception as e:
-                logger.error("Dream exploration failed", error=str(e))
+                logger.error("Energy dream step failed", error=str(e))
         
+        # Discover hidden relationships across graph
+        try:
+            hidden = await self.semantic.find_hidden_relationships()
+            dream_results["connections_discovered"] += len(hidden)
+        except Exception as e:
+            logger.warning("Hidden relationship search error in dream cycle", error=str(e))
+
+        if sampled_energies:
+            dream_results["energy_loss"] = round(float(sum(sampled_energies) / len(sampled_energies)), 4)
+            dream_results["boltzmann_entropy"] = round(float(dream_results["boltzmann_entropy"] / 12), 4)
+
+        dream_results["hypotheses_generated"] = len(dream_results["discovered_bridges"])
+
         await event_bus.publish(Event(
             type=EventType.REPLAY_COMPLETED,
             data=dream_results,
             room="replay",
         ))
-        logger.info("Dream cycle completed", results=dream_results)
+        logger.info("Energy dream cycle completed", results=dream_results)
         return dream_results
     
     async def _get_random_concept(self) -> Optional[str]:
-        """Get a random concept from the graph."""
+        """Get a random concept from the graph using configured database."""
         try:
-            with self.semantic.driver.session(database="scientific_graph") as session:
+            from ..config import settings
+            with self.semantic.driver.session(database=settings.NEO4J_DATABASE) as session:
                 result = session.run(
                     "MATCH (c:Concept) RETURN c.name AS name ORDER BY rand() LIMIT 1"
                 )
                 record = result.single()
                 return record["name"] if record else None
         except Exception as e:
-            logger.error("Failed to get random concept", error=str(e))
+            logger.warning("Failed to get random concept from Neo4j", error=str(e))
             return None

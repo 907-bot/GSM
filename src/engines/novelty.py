@@ -18,6 +18,13 @@ from ..services.llm import llm_service
 from ..bus import event_bus
 from ..events import EventType, Event
 from ..config import settings
+from ..services.embeddings import embedding_service
+from ..utils.geometry import (
+    poincare_distance,
+    adamic_adar_index,
+    jaccard_neighborhood_similarity,
+    calculate_composite_novelty,
+)
 
 logger = structlog.get_logger()
 
@@ -190,90 +197,149 @@ class NoveltyEngine:
         self, concepts: List[str]
     ) -> Dict[str, Any]:
         """
-        Score how novel a concept combination is (0 = well-studied, 1 = completely novel).
-
-        Score = 1 - (existing_papers_combining_all / max_papers_per_concept)
+        Formalized Novelty and Serendipity Scoring.
+        
+        Calculates:
+        1. Riemannian Geodesic Distance in Poincaré Ball Hyperbolic Space d_B(u, v)
+        2. Graph Topological Scarcity via Adamic-Adar Index AA(u, v)
+        3. Neighborhood Divergence via Jaccard Coefficient
+        4. Empirical Joint Publication Scarcity Penalty
         """
         if not concepts:
             return {"novelty_score": 0.0, "explanation": "No concepts provided"}
 
         from neo4j import GraphDatabase
-        driver = GraphDatabase.driver(
-            settings.NEO4J_URI,
-            auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD),
-        )
 
         concept_paper_counts: Dict[str, int] = {}
         combo_paper_count = 0
+        neighbors_map: Dict[str, set] = {}
+        degree_map: Dict[str, int] = {}
 
-        with driver.session(database=settings.NEO4J_DATABASE) as session:
-            # Count papers per concept
-            for concept in concepts:
-                result = session.run(
-                    """
-                    MATCH (p:Paper)-[:MENTIONS|USES|STUDIES]->(c)
-                    WHERE c.name = $name
-                    RETURN count(p) AS c
-                    """,
-                    name=concept,
-                )
-                record = result.single()
-                concept_paper_counts[concept] = record["c"] if record else 0
-
-            # Count papers combining ALL concepts
-            if len(concepts) >= 2:
-                # Build a chain of MATCH clauses
-                match_clauses = []
-                params: Dict[str, Any] = {}
-                for i, concept in enumerate(concepts):
-                    params[f"c{i}"] = concept
-                    match_clauses.append(
-                        f"MATCH (p)-[:MENTIONS|USES|STUDIES]->(n{i}) WHERE n{i}.name = $c{i}"
+        try:
+            driver = GraphDatabase.driver(
+                settings.NEO4J_URI,
+                auth=(settings.NEO4J_USER, settings.NEO4J_PASSWORD),
+            )
+            with driver.session(database=settings.NEO4J_DATABASE) as session:
+                # Count papers & fetch neighbors per concept
+                for concept in concepts:
+                    res_p = session.run(
+                        """
+                        MATCH (p:Paper)-[:MENTIONS|USES|STUDIES]->(c)
+                        WHERE c.name = $name
+                        RETURN count(p) AS c
+                        """,
+                        name=concept,
                     )
+                    rec_p = res_p.single()
+                    concept_paper_counts[concept] = rec_p["c"] if rec_p else 0
 
-                cypher = "MATCH (p:Paper)\n" + "\n".join(match_clauses) + "\nRETURN count(p) AS c"
-                try:
-                    result = session.run(cypher, **params)
-                    record = result.single()
-                    combo_paper_count = record["c"] if record else 0
-                except Exception as e:
-                    logger.warning("Combo count query failed", error=str(e))
-                    combo_paper_count = 0
+                    res_nbr = session.run(
+                        """
+                        MATCH (c:Concept {name: $name})-[*1..2]-(nbr:Concept)
+                        RETURN DISTINCT nbr.name AS nbr_name
+                        LIMIT 100
+                        """,
+                        name=concept,
+                    )
+                    nbrs = {r["nbr_name"] for r in res_nbr if r["nbr_name"] != concept}
+                    neighbors_map[concept] = nbrs
+                    degree_map[concept] = len(nbrs)
+
+                # Count papers combining ALL concepts
+                if len(concepts) >= 2:
+                    match_clauses = []
+                    params: Dict[str, Any] = {}
+                    for i, concept in enumerate(concepts):
+                        params[f"c{i}"] = concept
+                        match_clauses.append(
+                            f"MATCH (p)-[:MENTIONS|USES|STUDIES]->(n{i}) WHERE n{i}.name = $c{i}"
+                        )
+
+                    cypher = "MATCH (p:Paper)\n" + "\n".join(match_clauses) + "\nRETURN count(p) AS c"
+                    try:
+                        result = session.run(cypher, **params)
+                        record = result.single()
+                        combo_paper_count = record["c"] if record else 0
+                    except Exception as e:
+                        logger.warning("Combo count query failed", error=str(e))
+                        combo_paper_count = 0
+                else:
+                    combo_paper_count = concept_paper_counts.get(concepts[0], 0)
+
+            driver.close()
+        except Exception as e:
+            logger.warning("Neo4j unavailable for graph topology, using semantic fallback", error=str(e))
+            for c in concepts:
+                concept_paper_counts[c] = 0
+                neighbors_map[c] = set()
+
+        # 1. Hyperbolic Embedding Computation
+        hyp_distances = []
+        try:
+            if len(concepts) >= 2:
+                embeddings = [await embedding_service.embed_text(c) for c in concepts]
+                for i in range(len(embeddings)):
+                    for j in range(i + 1, len(embeddings)):
+                        d_hyp = poincare_distance(embeddings[i], embeddings[j])
+                        hyp_distances.append(d_hyp)
+                mean_hyp_dist = float(sum(hyp_distances) / len(hyp_distances))
             else:
-                combo_paper_count = concept_paper_counts.get(concepts[0], 0)
+                mean_hyp_dist = 0.5
+        except Exception as e:
+            logger.warning("Hyperbolic distance computation fallback", error=str(e))
+            mean_hyp_dist = 1.0
 
-        driver.close()
-
-        max_individual = max(concept_paper_counts.values()) if concept_paper_counts else 0
-        if max_individual == 0:
-            novelty_score = 1.0
-            explanation = "None of these concepts appear in the knowledge graph — completely unexplored territory."
-        elif combo_paper_count == 0:
-            novelty_score = 0.9
-            explanation = (
-                f"Individual concepts are studied ({max_individual} papers for most common), "
-                f"but no paper combines all {len(concepts)} concepts. High novelty."
-            )
+        # 2. Graph Topological Metric Computation (Adamic-Adar & Jaccard)
+        aa_scores = []
+        jaccard_scores = []
+        if len(concepts) >= 2:
+            concept_list = list(concepts)
+            for i in range(len(concept_list)):
+                for j in range(i + 1, len(concept_list)):
+                    u, v = concept_list[i], concept_list[j]
+                    nbr_u = neighbors_map.get(u, set())
+                    nbr_v = neighbors_map.get(v, set())
+                    aa = adamic_adar_index(nbr_u, nbr_v, degree_map)
+                    jac = jaccard_neighborhood_similarity(nbr_u, nbr_v)
+                    aa_scores.append(aa)
+                    jaccard_scores.append(jac)
+            mean_aa = float(sum(aa_scores) / len(aa_scores)) if aa_scores else 0.0
+            mean_jac = float(sum(jaccard_scores) / len(jaccard_scores)) if jaccard_scores else 0.0
         else:
-            ratio = combo_paper_count / max(1, max_individual)
-            novelty_score = round(max(0.0, 1.0 - ratio), 3)
-            explanation = (
-                f"{combo_paper_count} paper(s) already combine these concepts "
-                f"(vs {max_individual} papers for the most common concept). "
-                f"Novelty score: {novelty_score:.0%}."
-            )
+            mean_aa = 0.0
+            mean_jac = 0.0
+
+        # 3. Composite Theoretical Novelty Formulation
+        novelty_analysis = calculate_composite_novelty(
+            hyperbolic_distance=mean_hyp_dist,
+            adamic_adar=mean_aa,
+            jaccard_sim=mean_jac,
+            prior_co_occurrences=combo_paper_count,
+        )
+
+        composite_score = novelty_analysis["composite_novelty_score"]
+        max_individual = max(concept_paper_counts.values()) if concept_paper_counts else 0
+
+        explanation = (
+            f"Hyperbolic geodesic distance d_B = {mean_hyp_dist:.2f}, "
+            f"Adamic-Adar index = {mean_aa:.2f}, Jaccard neighborhood divergence = {1.0 - mean_jac:.2f}. "
+            f"Direct co-occurrence papers: {combo_paper_count}. "
+            f"Composite scientific novelty score: {composite_score:.1%}."
+        )
 
         return {
             "concepts": concepts,
-            "novelty_score": novelty_score,
+            "novelty_score": composite_score,
             "combo_paper_count": combo_paper_count,
             "individual_counts": concept_paper_counts,
             "explanation": explanation,
             "verdict": (
-                "Highly novel" if novelty_score >= 0.8 else
-                "Moderately novel" if novelty_score >= 0.5 else
-                "Low novelty (well-studied)"
+                "Highly novel" if composite_score >= 0.75 else
+                "Moderately novel" if composite_score >= 0.45 else
+                "Low novelty (well-studied / saturated)"
             ),
+            "mathematical_audit": novelty_analysis,
         }
 
     # ──────────────────────────────────────────────────────────────────────────
