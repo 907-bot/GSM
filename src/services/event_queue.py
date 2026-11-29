@@ -44,9 +44,15 @@ class EventQueue:
         self._handlers: Dict[str, Callable] = {}
         self._running = False
         self._consumer_task: Optional[asyncio.Task] = None
+        self._last_connect_attempt = 0.0
+        self._connect_cooldown = 60.0
 
-    async def _ensure_redis(self) -> aioredis.Redis:
+    async def _ensure_redis(self) -> Optional[aioredis.Redis]:
         if self._redis is None:
+            now = time.time()
+            if now - self._last_connect_attempt < self._connect_cooldown:
+                return None
+            self._last_connect_attempt = now
             try:
                 redis_url = getattr(settings, "REDIS_URL", None)
                 if redis_url:
@@ -284,13 +290,16 @@ class EventQueue:
                 try:
                     # Process backoff queue (retries due for delivery)
                     redis = await self._ensure_redis()
-                    if redis:
-                        now = time.time()
-                        due = await redis.zrangebyscore(backoff_key, 0, now)
-                        for payload in due:
-                            queue_key = f"{self.QUEUE_PREFIX}:{queue}"
-                            await redis.rpush(queue_key, payload)
-                            await redis.zrem(backoff_key, payload)
+                    if not redis:
+                        await asyncio.sleep(5)
+                        continue
+
+                    now = time.time()
+                    due = await redis.zrangebyscore(backoff_key, 0, now)
+                    for payload in due:
+                        queue_key = f"{self.QUEUE_PREFIX}:{queue}"
+                        await redis.rpush(queue_key, payload)
+                        await redis.zrem(backoff_key, payload)
 
                     message = await self.dequeue(queue, timeout=3)
                     if not message:

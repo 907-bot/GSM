@@ -44,9 +44,15 @@ class RateLimiter:
         self._total_requests: int = 0
         self._blocked_requests: int = 0
         self._redis_ok: bool = False
+        self._last_connect_attempt = 0.0
+        self._connect_cooldown = 60.0
 
     async def _ensure_redis(self) -> Optional[aioredis.Redis]:
         if self._redis is None:
+            now = time.time()
+            if now - self._last_connect_attempt < self._connect_cooldown:
+                return None
+            self._last_connect_attempt = now
             try:
                 redis_url = getattr(settings, "REDIS_URL", None)
                 if redis_url:

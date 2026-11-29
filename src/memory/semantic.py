@@ -11,6 +11,8 @@ logger = structlog.get_logger()
 class SemanticMemory:
     """Neo4j-based semantic memory for scientific concepts and relationships."""
     
+    _constraints_attempted: bool = False
+    
     def __init__(self):
         self.driver = GraphDatabase.driver(
             settings.NEO4J_URI,
@@ -20,6 +22,9 @@ class SemanticMemory:
     
     def _ensure_constraints(self):
         """Create constraints and indexes if they don't exist."""
+        if SemanticMemory._constraints_attempted:
+            return
+        SemanticMemory._constraints_attempted = True
         try:
             with self.driver.session(database=settings.NEO4J_DATABASE) as session:
                 session.run("""

@@ -19,9 +19,16 @@ class EventBus:
         self._local_handlers: dict[str, list[Callable]] = {}
         self._running = False
         self._task: Optional[asyncio.Task] = None
+        self._last_connect_attempt = 0.0
+        self._connect_cooldown = 60.0
 
     async def _ensure_redis(self) -> aioredis.Redis:
         if self._redis is None:
+            import time
+            now = time.time()
+            if now - self._last_connect_attempt < self._connect_cooldown:
+                return None
+            self._last_connect_attempt = now
             try:
                 redis_url = getattr(settings, "REDIS_URL", None)
                 if redis_url:
