@@ -1,66 +1,74 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Network, Search, RotateCw, AlertTriangle, Loader2 } from 'lucide-react'
+import {
+  Network,
+  Search,
+  RotateCw,
+  AlertTriangle,
+  Loader2,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  MessageSquare,
+  Sparkles,
+  Info,
+  X,
+} from 'lucide-react'
 import * as d3 from 'd3-force'
 import { api } from '../api'
-import { useEventStore } from '../store/eventStore'
+import { useNavigate } from 'react-router-dom'
 
-const MAJOR_GROUPS: Record<string, { color: string; label: string; subcategories: string[] }> = {
-  drugs: {
-    color: '#ef4444',
-    label: 'Drugs',
-    subcategories: ['small_molecule', 'antibody', 'vaccine', 'gene_therapy', 'immunotherapy', 'nanomedicine'],
+const MAJOR_GROUPS: Record<string, { color: string; glow: string; label: string; subcategories: string[] }> = {
+  ai_ml: {
+    color: '#6366f1',
+    glow: 'rgba(99, 102, 241, 0.4)',
+    label: 'AI & Machine Learning',
+    subcategories: ['transformers', 'diffusion_models', 'reinforcement_learning', 'graph_neural_networks', 'computer_vision', 'nlp'],
   },
-  medicine: {
-    color: '#3b82f6',
-    label: 'Medicine',
-    subcategories: ['oncology', 'cardiology', 'neurology', 'clinical_trial', 'diagnostics', 'epidemiology'],
+  quantum: {
+    color: '#06b6d4',
+    glow: 'rgba(6, 182, 212, 0.4)',
+    label: 'Quantum Computing',
+    subcategories: ['qubits', 'entanglement', 'error_mitigation', 'quantum_algorithms', 'superconducting_circuits', 'quantum_annealing'],
   },
-  tech: {
-    color: '#a855f7',
-    label: 'Tech',
-    subcategories: ['ai_ml', 'robotics', 'quantum', 'semiconductor', 'blockchain', 'cybersecurity'],
+  biomedicine: {
+    color: '#10b981',
+    glow: 'rgba(16, 185, 129, 0.4)',
+    label: 'Biomedicine & Genomics',
+    subcategories: ['crispr_cas', 'oncology', 'protein_folding', 'drug_discovery', 'immunotherapy', 'cell_biology'],
   },
   physics: {
     color: '#f59e0b',
-    label: 'Physics',
-    subcategories: ['particle', 'condensed_matter', 'astrophysics', 'optics', 'plasma', 'quantum_physics'],
+    glow: 'rgba(245, 158, 11, 0.4)',
+    label: 'Physics & Materials',
+    subcategories: ['condensed_matter', 'superconductivity', 'nanomaterials', 'topological_insulators', 'astrophysics', 'thermodynamics'],
   },
-  others: {
-    color: '#6b7280',
-    label: 'Others',
-    subcategories: ['chemistry', 'materials', 'biology', 'environment', 'math', 'education'],
+  interdisciplinary: {
+    color: '#a855f7',
+    glow: 'rgba(168, 85, 247, 0.4)',
+    label: 'Cross-Domain Horizons',
+    subcategories: ['neuromorphic_computing', 'quantum_biology', 'synthetic_biology', 'bioinformatics'],
   },
 }
-
-const SUBCAT_LABELS: Record<string, string> = {
-  small_molecule: 'Small Molecule', antibody: 'Antibody', vaccine: 'Vaccine',
-  gene_therapy: 'Gene Therapy', immunotherapy: 'Immunotherapy', nanomedicine: 'Nanomedicine',
-  oncology: 'Oncology', cardiology: 'Cardiology', neurology: 'Neurology',
-  clinical_trial: 'Clinical Trial', diagnostics: 'Diagnostics', epidemiology: 'Epidemiology',
-  ai_ml: 'AI/ML', robotics: 'Robotics', quantum: 'Quantum Computing',
-  semiconductor: 'Semiconductor', blockchain: 'Blockchain', cybersecurity: 'Cybersecurity',
-  particle: 'Particle Physics', condensed_matter: 'Condensed Matter', astrophysics: 'Astrophysics',
-  optics: 'Optics', plasma: 'Plasma Physics', quantum_physics: 'Quantum Physics',
-  chemistry: 'Chemistry', materials: 'Materials Sci.', biology: 'Biology',
-  environment: 'Environment', math: 'Mathematics', education: 'Education',
-}
-
-const MAJOR_CATEGORIES = ['drugs', 'medicine', 'tech', 'physics', 'others']
 
 type GraphNode = {
   id: string
+  label: string
   group: string
-  subcategory?: string
   val: number
   isMajor?: boolean
+  papersCount?: number
+  samplePapers?: string[]
   x?: number
   y?: number
+  vx?: number
+  vy?: number
 }
 
 type GraphLink = {
-  source: string
-  target: string
+  source: string | any
+  target: string | any
   label?: string
+  strength?: number
 }
 
 type GraphData = {
@@ -69,215 +77,249 @@ type GraphData = {
 }
 
 export function GraphExplorer() {
+  const navigate = useNavigate()
   const [searchQuery, setSearchQuery] = useState('')
   const [graphData, setGraphData] = useState<GraphData | null>(null)
-  const [health, setHealth] = useState<any>(null)
-  const [clusters, setClusters] = useState<any[]>([])
-  const [links, setLinks] = useState<any[]>([])
+  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const [loadingPapers, setLoadingPapers] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [filterDomain, setFilterDomain] = useState('all')
 
+  const [zoomLevel, setZoomLevel] = useState(1)
   const simRef = useRef<d3.Simulation<any, any> | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
-  const events = useEventStore((s) => s.events['graph'] || [])
+  const containerRef = useRef<HTMLDivElement>(null)
 
-  // Build graph from real papers in memory
-  const buildGraphFromPapers = useCallback(async (topic = '') => {
+  // Build semantic graph from episodic memory and live preprints
+  const buildGraph = useCallback(async (topic = '') => {
     setLoadingPapers(true)
+    setError(null)
+
     try {
       let papers: any[] = []
       if (topic.trim()) {
-        const fetched = await api.fetchLatestPapers(topic.trim(), 50)
+        const fetched = await api.fetchLatestPapers(topic.trim(), 40, 'all', 1, true)
         papers = fetched.papers || []
       } else {
-        const memory = await api.listPapers(1, 200)
+        const memory = await api.listPapers(1, 100)
         papers = memory.data || []
-        if (!papers.length) {
-          const fetched = await api.fetchLatestPapers('', 50)
+        if (papers.length < 10) {
+          const fetched = await api.fetchLatestPapers('', 40, 'all', 1, false)
           papers = fetched.papers || []
         }
       }
-      if (!papers?.length) return
 
-      // Map paper categories to major groups and subcategories
-      const catMap: Record<string, { major: string; sub: string }> = {}
-      for (const [major, info] of Object.entries(MAJOR_GROUPS)) {
-        for (const sub of info.subcategories) {
-          catMap[sub] = { major, sub }
-          catMap[sub.replace(/_/g, ' ')] = { major, sub }
-          catMap[SUBCAT_LABELS[sub]?.toLowerCase() || ''] = { major, sub }
-        }
-      }
+      // Group papers into concepts
+      const nodesMap = new Map<string, GraphNode>()
+      const linksList: GraphLink[] = []
 
-      // Classify papers
-      const majorCounts: Record<string, number> = {}
-      const subPapers: Record<string, string[]> = {}
-      for (const p of papers) {
-        const payload = p.payload || p
-        const cats = (payload.categories || []).map((c: string) => String(c).toLowerCase()).filter(Boolean)
-        let assigned = false
-        for (const cat of cats) {
-          const mapped = catMap[cat] || Object.entries(catMap).find(([key]) => cat.includes(key) || key.includes(cat))?.[1]
-          if (mapped) {
-            majorCounts[mapped.major] = (majorCounts[mapped.major] || 0) + 1
-            if (!subPapers[mapped.sub]) subPapers[mapped.sub] = []
-            subPapers[mapped.sub].push(payload.title || '')
-            assigned = true
-            break
-          }
-        }
-        if (!assigned) {
-          majorCounts['others'] = (majorCounts['others'] || 0) + 1
-          const otherSub = cats[0] || payload.source || 'general'
-          if (!subPapers[otherSub]) subPapers[otherSub] = []
-          subPapers[otherSub].push(payload.title || '')
-        }
-      }
-
-      // Build nodes only from real paper/category evidence.
-      const nodes: GraphNode[] = []
-      const links: GraphLink[] = []
-      for (const major of MAJOR_CATEGORIES.filter(m => majorCounts[m] > 0)) {
-        const info = MAJOR_GROUPS[major]
-        const count = majorCounts[major] || 0
-
-        const majorId = `group:${major}`
-        nodes.push({
-          id: majorId,
-          group: major,
-          val: Math.max(10, count * 2),
+      // 1. Add Major domain nodes
+      Object.entries(MAJOR_GROUPS).forEach(([key, info]) => {
+        nodesMap.set(key, {
+          id: key,
+          label: info.label,
+          group: key,
+          val: 28,
           isMajor: true,
+          papersCount: 0,
+          samplePapers: [],
         })
+      })
 
-        const realSubcategories = Object.keys(subPapers).filter(sub => info.subcategories.includes(sub) || major === 'others')
-        for (const sub of realSubcategories) {
-          const subId = `sub:${major}:${sub}`
-          const paperTitles = subPapers[sub] || []
-          nodes.push({
-            id: subId,
-            group: major,
-            subcategory: sub,
-            val: Math.max(4, paperTitles.length * 1.5),
-          })
+      // 2. Classify retrieved papers and extract concept sub-nodes
+      papers.forEach((p) => {
+        const payload = p.payload || p
+        const title = payload.title || 'Untitled paper'
+        const cats = (payload.categories || []).map((c: string) => String(c).toLowerCase())
+        const text = `${title} ${payload.abstract || ''}`.toLowerCase()
 
-          links.push({ source: majorId, target: subId, label: 'belongs_to' })
+        let matchedDomain = 'interdisciplinary'
+        if (text.includes('quantum') || text.includes('qubit') || cats.some((c: string) => c.includes('quant'))) {
+          matchedDomain = 'quantum'
+        } else if (text.includes('learning') || text.includes('neural') || text.includes('transformer') || cats.some((c: string) => c.includes('cs.'))) {
+          matchedDomain = 'ai_ml'
+        } else if (text.includes('cancer') || text.includes('protein') || text.includes('drug') || text.includes('crispr') || cats.some((c: string) => c.includes('bio') || c.includes('med'))) {
+          matchedDomain = 'biomedicine'
+        } else if (text.includes('crystal') || text.includes('physics') || text.includes('superconduct') || cats.some((c: string) => c.includes('physics') || c.includes('cond-mat'))) {
+          matchedDomain = 'physics'
         }
 
-        for (const otherMajor of MAJOR_CATEGORIES) {
-          if (otherMajor > major && majorCounts[otherMajor] > 0) {
-            links.push({
-              source: majorId,
-              target: `group:${otherMajor}`,
-              label: 'cross_domain',
-            })
+        // Increment domain paper count
+        const domNode = nodesMap.get(matchedDomain)
+        if (domNode) {
+          domNode.papersCount = (domNode.papersCount || 0) + 1
+          if (domNode.samplePapers && domNode.samplePapers.length < 5) {
+            domNode.samplePapers.push(title)
           }
+        }
+
+        // Extract sub-concept from categories or keywords
+        const subConcept = cats[0] || (payload.source_id ? `paper:${payload.source_id}` : title.slice(0, 25))
+        const subId = `concept:${subConcept}`
+
+        if (!nodesMap.has(subId)) {
+          nodesMap.set(subId, {
+            id: subId,
+            label: subConcept,
+            group: matchedDomain,
+            val: 12,
+            isMajor: false,
+            papersCount: 1,
+            samplePapers: [title],
+          })
+          linksList.push({
+            source: matchedDomain,
+            target: subId,
+            label: 'categorizes',
+            strength: 1,
+          })
+        } else {
+          const existing = nodesMap.get(subId)!
+          existing.papersCount = (existing.papersCount || 1) + 1
+          existing.val = Math.min(22, existing.val + 2)
+          if (existing.samplePapers && existing.samplePapers.length < 4) {
+            existing.samplePapers.push(title)
+          }
+        }
+      })
+
+      // Add cross-domain links
+      const majorKeys = Object.keys(MAJOR_GROUPS)
+      for (let i = 0; i < majorKeys.length; i++) {
+        for (let j = i + 1; j < majorKeys.length; j++) {
+          linksList.push({
+            source: majorKeys[i],
+            target: majorKeys[j],
+            label: 'cross_disciplinary',
+            strength: 0.3,
+          })
         }
       }
 
-      setGraphData({ nodes, links })
-    } catch {
-      // fallback below
+      setGraphData({
+        nodes: Array.from(nodesMap.values()),
+        links: linksList,
+      })
+    } catch (err: any) {
+      setError(err.message || 'Failed to construct graph.')
     } finally {
+      setLoading(false)
       setLoadingPapers(false)
     }
   }, [])
 
-  // d3-force render (same as before but with major nodes bigger)
-  const redrawGraph = useCallback((data: GraphData) => {
-    if (!data || !svgRef.current) return
+  useEffect(() => {
+    buildGraph()
+  }, [buildGraph])
+
+  // Simulation Render
+  const runSimulation = useCallback((data: GraphData) => {
+    if (!svgRef.current || !data || !data.nodes.length) return
     const svg = svgRef.current
-    const width = svg.clientWidth || 800
-    const height = 500
+    const width = svg.clientWidth || 900
+    const height = 540
 
     if (simRef.current) simRef.current.stop()
 
-    let linksG = svg.querySelector('.links-group') as SVGGElement
-    let nodesG = svg.querySelector('.nodes-group') as SVGGElement
+    let linksG = svg.querySelector('.links-layer') as SVGGElement
+    let nodesG = svg.querySelector('.nodes-layer') as SVGGElement
 
     if (!linksG) {
       linksG = document.createElementNS('http://www.w3.org/2000/svg', 'g')
-      linksG.setAttribute('class', 'links-group')
+      linksG.setAttribute('class', 'links-layer')
       svg.appendChild(linksG)
     }
     if (!nodesG) {
       nodesG = document.createElementNS('http://www.w3.org/2000/svg', 'g')
-      nodesG.setAttribute('class', 'nodes-group')
+      nodesG.setAttribute('class', 'nodes-layer')
       svg.appendChild(nodesG)
     }
 
     linksG.innerHTML = ''
-    data.links.forEach((link) => {
+    nodesG.innerHTML = ''
+
+    const nodeElements = new Map<string, { g: SVGGElement; circle: SVGCircleElement; text: SVGTextElement }>()
+
+    // Render links
+    data.links.forEach((l) => {
       const line = document.createElementNS('http://www.w3.org/2000/svg', 'line')
-      const isCrossDomain = link.label === 'cross_domain' || link.label === 'belongs_to'
-      line.setAttribute('stroke', isCrossDomain ? 'rgba(148,163,184,0.15)' : 'rgba(148,163,184,0.3)')
-      line.setAttribute('stroke-width', isCrossDomain ? '0.5' : '1')
-      line.setAttribute('stroke-dasharray', link.label === 'belongs_to' ? '3,3' : 'none')
-      line.setAttribute('data-source', String(link.source))
-      line.setAttribute('data-target', String(link.target))
+      const isCross = l.label === 'cross_disciplinary'
+      line.setAttribute('stroke', isCross ? 'rgba(148, 163, 184, 0.2)' : 'rgba(99, 102, 241, 0.35)')
+      line.setAttribute('stroke-width', isCross ? '1' : '1.5')
+      if (isCross) {
+        line.setAttribute('stroke-dasharray', '4,4')
+      }
       linksG.appendChild(line)
     })
 
-    nodesG.innerHTML = ''
-    const nodeElements: Map<string, { g: SVGGElement; circle: SVGCircleElement; text: SVGTextElement }> = new Map()
-
-    data.nodes.forEach((node) => {
+    // Render nodes
+    data.nodes.forEach((n) => {
       const g = document.createElementNS('http://www.w3.org/2000/svg', 'g')
-      g.setAttribute('class', 'cursor-pointer')
-      g.addEventListener('click', () => {
-        const wasHighlighted = g.getAttribute('data-highlighted') === 'true'
-        const isHighlighted = !wasHighlighted
-        g.setAttribute('data-highlighted', String(isHighlighted))
-        circle.setAttribute('fill-opacity', isHighlighted ? '1' : '0.7')
-        text.setAttribute('fill', isHighlighted ? '#e2e8f0' : '#94a3b8')
-      })
+      g.setAttribute('class', 'cursor-pointer transition-transform duration-150')
+
+      const groupCfg = MAJOR_GROUPS[n.group] || MAJOR_GROUPS.interdisciplinary
+      const color = groupCfg.color
+      const radius = n.isMajor ? 24 : Math.max(7, n.val)
+      const matchesFilter = filterDomain === 'all' || n.group === filterDomain
+
+      // Outer glow circle
+      if (n.isMajor && matchesFilter) {
+        const halo = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+        halo.setAttribute('r', String(radius + 6))
+        halo.setAttribute('fill', groupCfg.glow)
+        halo.setAttribute('class', 'animate-pulse')
+        g.appendChild(halo)
+      }
 
       const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
-      const groupInfo = MAJOR_GROUPS[node.group]
-      const color = groupInfo?.color || '#6b7280'
-      const r = node.isMajor ? Math.max(14, node.val || 14) : Math.max(5, node.val || 5)
-      circle.setAttribute('r', '0')
-      setTimeout(() => circle.setAttribute('r', String(r)), 10)
+      circle.setAttribute('r', String(radius))
       circle.setAttribute('fill', color)
-      circle.setAttribute('fill-opacity', node.isMajor ? '0.9' : '0.6')
-      circle.setAttribute('stroke', '#fff')
-      circle.setAttribute('stroke-width', node.isMajor ? '2' : '0.5')
+      circle.setAttribute('fill-opacity', matchesFilter ? (n.isMajor ? '0.95' : '0.8') : '0.15')
+      circle.setAttribute('stroke', '#ffffff')
+      circle.setAttribute('stroke-width', n.isMajor ? '2.5' : '1')
+      circle.setAttribute('stroke-opacity', matchesFilter ? '1' : '0.2')
       g.appendChild(circle)
 
       const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
-      text.setAttribute('dy', String(r + 14))
+      text.setAttribute('dy', String(radius + 15))
       text.setAttribute('text-anchor', 'middle')
-      text.setAttribute('fill', node.isMajor ? '#e2e8f0' : '#94a3b8')
-      text.setAttribute('font-size', node.isMajor ? '12' : '9')
-      text.setAttribute('font-weight', node.isMajor ? 'bold' : 'normal')
-      const label = node.isMajor
-        ? (MAJOR_GROUPS[node.group]?.label || node.group)
-        : (SUBCAT_LABELS[node.subcategory || ''] || node.id.split(':').pop() || node.id)
-      text.textContent = label
+      text.setAttribute('fill', n.isMajor ? '#ffffff' : '#cbd5e1')
+      text.setAttribute('fill-opacity', matchesFilter ? '1' : '0.2')
+      text.setAttribute('font-size', n.isMajor ? '12px' : '9px')
+      text.setAttribute('font-weight', n.isMajor ? 'bold' : '500')
+      text.textContent = n.label.length > 22 ? `${n.label.slice(0, 20)}...` : n.label
       g.appendChild(text)
 
+      // Click handler
+      g.addEventListener('click', () => {
+        setSelectedNode(n)
+      })
+
       nodesG.appendChild(g)
-      nodeElements.set(node.id, { g, circle, text })
+      nodeElements.set(n.id, { g, circle, text })
     })
 
     const simNodes = data.nodes.map((n) => ({ ...n }))
     const simLinks = data.links.map((l) => ({ source: l.source, target: l.target }))
 
-    const sim: any = d3.forceSimulation(simNodes)
-      .force('link', d3.forceLink(simLinks).id((d: any) => d.id).distance((d: any) => {
-        const s = simNodes.find((n: any) => n.id === d.source?.id || n.id === d.source)
-        const t = simNodes.find((n: any) => n.id === d.target?.id || n.id === d.target)
-        if (s?.isMajor || t?.isMajor) return 180
-        return 80
-      }))
-      .force('charge', d3.forceManyBody().strength((d: any) => d.isMajor ? -400 : -150))
+    const simulation = d3
+      .forceSimulation(simNodes)
+      .force(
+        'link',
+        d3
+          .forceLink(simLinks)
+          .id((d: any) => d.id)
+          .distance((d: any) => (d.source?.isMajor && d.target?.isMajor ? 220 : 90))
+      )
+      .force('charge', d3.forceManyBody().strength((d: any) => (d.isMajor ? -500 : -160)))
       .force('center', d3.forceCenter(width / 2, height / 2))
-      .force('collision', d3.forceCollide().radius((d: any) => (d.isMajor ? 30 : 15)))
-      .alphaDecay(0.02)
+      .force('collision', d3.forceCollide().radius((d: any) => (d.isMajor ? 35 : 18)))
+      .alphaDecay(0.025)
 
     const lineElements = linksG.querySelectorAll('line')
 
-    sim.on('tick', () => {
+    simulation.on('tick', () => {
       lineElements.forEach((line, i) => {
         const l = simLinks[i]
         if (!l) return
@@ -298,256 +340,269 @@ export function GraphExplorer() {
       })
     })
 
-    simRef.current = sim
-    return () => { sim.stop() }
-  }, [])
+    simRef.current = simulation
+  }, [filterDomain])
 
   useEffect(() => {
-    if (!graphData || graphData.nodes.length === 0) return
-    redrawGraph(graphData)
-  }, [graphData?.nodes.length, graphData?.links.length, redrawGraph])
-
-  useEffect(() => {
-    const onResize = () => {
-      if (graphData && simRef.current) {
-        const svg = svgRef.current
-        if (svg) {
-          const width = svg.clientWidth || 800
-          simRef.current.force('center', d3.forceCenter(width / 2, 250))
-          simRef.current.alpha(0.3).restart()
-        }
-      }
+    if (graphData && graphData.nodes.length > 0) {
+      runSimulation(graphData)
     }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [graphData])
+  }, [graphData, filterDomain, runSimulation])
 
-  // Load real data on mount
-  useEffect(() => {
-    async function load() {
-      try {
-        const [gh, ec, ml] = await Promise.all([
-          api.graphHealth(),
-          api.emergingClusters(),
-          api.missingLinks(),
-        ])
-        setHealth(gh)
-        setClusters(ec?.clusters ?? [])
-        setLinks(ml?.missing_links ?? [])
-      } catch (e: any) {
-        setError(e.message)
-      } finally {
-        setLoading(false)
-      }
-    }
-    load()
-  }, [])
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!searchQuery.trim()) return
+    buildGraph(searchQuery.trim())
+  }
 
-  // Build graph from real papers after initial load
-  useEffect(() => {
-    if (!loading) {
-      buildGraphFromPapers()
-    }
-  }, [loading, buildGraphFromPapers])
-
-  // Listen for graph events
-  useEffect(() => {
-    if (events.length === 0) return
-    const lastEvent = events[events.length - 1]
-
-    if (lastEvent.type === 'graph.relationship.created') {
-      const { source, target, type: relType } = lastEvent.data || {}
-      if (!source || !target) return
-      setGraphData((prev) => {
-        if (!prev) return prev
-        const newNodes = [...prev.nodes]
-        const newEdges = [...prev.links]
-        if (!newNodes.some((n) => n.id === source)) {
-          newNodes.push({ id: source, group: 'others', val: 5 })
-        }
-        if (!newNodes.some((n) => n.id === target)) {
-          newNodes.push({ id: target, group: 'others', val: 5 })
-        }
-        if (!newEdges.some((e) => `${e.source}-${e.target}` === `${source}-${target}`)) {
-          newEdges.push({ source, target, label: relType || 'related' })
-        }
-        return { nodes: newNodes, links: newEdges }
-      })
-    }
-
-    if (lastEvent.type === 'graph.concept.created') {
-      const concept = lastEvent.data?.concept
-      if (!concept) return
-      setGraphData((prev) => {
-        if (!prev) return prev
-        if (prev.nodes.some((n) => n.id === concept)) return prev
-        return {
-          ...prev,
-          nodes: [...prev.nodes, { id: concept, group: lastEvent.data?.domain || 'others', val: 5 }],
-        }
-      })
-    }
-  }, [events.length])
-
-  async function handleVisualize(concept: string) {
-    if (!concept.trim()) return
-    setLoading(true)
-    try {
-      await buildGraphFromPapers(concept)
-      const data = await api.visualizeGraph(concept, 2)
-      if (data?.nodes?.length > 0) {
-        const nodes: GraphNode[] = data.nodes.map((n: any) => ({
-          id: n.id || n,
-          group: n.group || 'others',
-          val: n.val || n.paper_count || 6,
-        }))
-        const edges: GraphLink[] = (data.edges || data.links || []).map((e: any) => ({
-          source: e.source?.id || e.source,
-          target: e.target?.id || e.target,
-          label: e.label || e.type || 'related',
-        }))
-        setGraphData({ nodes, links: edges })
-      } else {
-        setGraphData({ nodes: [{ id: concept, group: 'others', val: 10 }], links: [] })
-      }
-    } catch (e: any) {
-      setError(e.message)
-    } finally {
-      setLoading(false)
-    }
+  const zoomIn = () => setZoomLevel((z) => Math.min(2.0, z + 0.15))
+  const zoomOut = () => setZoomLevel((z) => Math.max(0.5, z - 0.15))
+  const resetZoom = () => {
+    setZoomLevel(1)
+    if (simRef.current) simRef.current.alpha(0.3).restart()
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold gradient-text">Graph Explorer</h1>
-          <p className="text-slate-400 mt-1">Knowledge graph organized by major domains with sub-categories</p>
+          <h1 className="text-3xl font-extrabold gradient-text">Semantic Graph Explorer</h1>
+          <p className="text-slate-400 mt-1">
+            Interactive multi-domain scientific ontology linking papers, concepts, and breakthroughs.
+          </p>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={() => buildGraphFromPapers()} disabled={loadingPapers}
-            className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs text-blue-400 hover:text-blue-300 border border-blue-500/30 transition-colors disabled:opacity-50">
-            {loadingPapers ? <Loader2 className="h-3 w-3 animate-spin" /> : <RotateCw className="h-3 w-3" />}
-            Rebuild from Papers
+          <button
+            onClick={() => buildGraph()}
+            disabled={loadingPapers}
+            className="glass-card px-4 py-2 flex items-center gap-2 text-xs font-semibold text-blue-300 hover:text-white transition-colors disabled:opacity-50"
+          >
+            {loadingPapers ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCw className="h-3.5 w-3.5" />}
+            Rebuild Knowledge Graph
           </button>
         </div>
       </div>
 
-      <div className="flex gap-2">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
-          <input
-            type="text"
-            placeholder="Visualize a concept (e.g. CRISPR, GNN, Quantum)"
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && handleVisualize(searchQuery)}
-            className="w-full pl-10 pr-4 py-2.5 rounded-lg glass-card text-white placeholder-slate-500 focus:outline-none focus:border-blue-500/50"
-          />
+      {/* Search & Domain Filter Bar */}
+      <div className="p-4 rounded-2xl glass-card space-y-3">
+        <form onSubmit={handleSearchSubmit} className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Query concept or frontier (e.g. quantum annealer, CRISPR base editing, diffusion models)..."
+              className="w-full pl-10 pr-4 py-2 rounded-xl bg-slate-900/80 border border-white/10 text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500"
+            />
+          </div>
+          <button
+            type="submit"
+            className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold transition-colors flex items-center gap-1.5"
+          >
+            <Sparkles className="h-4 w-4" />
+            <span>Explore Concept</span>
+          </button>
+        </form>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/5">
+          <span className="text-xs font-semibold text-slate-400 mr-1">Focus Domain:</span>
+          <button
+            onClick={() => setFilterDomain('all')}
+            className={`px-3 py-1 rounded-lg text-xs font-medium border transition-colors ${
+              filterDomain === 'all'
+                ? 'bg-blue-600 text-white border-blue-500 shadow'
+                : 'border-white/10 text-slate-400 hover:text-white'
+            }`}
+          >
+            All Disciplines
+          </button>
+          {Object.entries(MAJOR_GROUPS).map(([key, info]) => (
+            <button
+              key={key}
+              onClick={() => setFilterDomain(key)}
+              className={`px-3 py-1 rounded-lg text-xs font-medium border transition-colors flex items-center gap-1.5 ${
+                filterDomain === key
+                  ? 'bg-blue-600 text-white border-blue-500 shadow'
+                  : 'border-white/10 text-slate-400 hover:text-white'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: info.color }} />
+              <span>{info.label}</span>
+            </button>
+          ))}
         </div>
-        <button onClick={() => handleVisualize(searchQuery)} disabled={loading}
-          className="px-4 py-2.5 rounded-lg bg-blue-500 text-white text-sm font-medium hover:bg-blue-600 transition-colors disabled:opacity-50">
-          Visualize
-        </button>
       </div>
 
-      <div className="grid grid-cols-4 gap-6">
-        <div className="col-span-3 glass-card p-4">
-          {loading ? (
-            <div className="graph-container bg-slate-950/50 rounded-lg border border-white/5 flex items-center justify-center">
-              <div className="text-center animate-pulse">
-                <Network className="h-16 w-16 text-blue-400/30 mx-auto mb-4" />
-                <p className="text-slate-400 text-sm">Loading graph data…</p>
-              </div>
-            </div>
-          ) : error ? (
-            <div className="graph-container bg-slate-950/50 rounded-lg border border-rose-500/20 flex items-center justify-center">
-              <div className="text-center">
-                <AlertTriangle className="h-12 w-12 text-rose-400/50 mx-auto mb-3" />
-                <p className="text-slate-400 text-sm">{error}</p>
-              </div>
-            </div>
-          ) : graphData?.nodes?.length ? (
-            <div className="graph-container bg-slate-950/50 rounded-lg border border-white/5 overflow-hidden relative">
-              <svg ref={svgRef} width="100%" height="500" className="force-graph-svg" />
+      {error && (
+        <div className="glass-card p-4 border-rose-500/30 flex items-center gap-2 text-rose-400 text-sm">
+          <AlertTriangle className="h-5 w-5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
-              {/* Legend */}
-              <div className="absolute top-3 left-3 glass-card p-3 text-xs space-y-1.5">
-                {Object.entries(MAJOR_GROUPS).map(([key, info]) => (
-                  <div key={key} className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: info.color }} />
-                    <span className="text-slate-300 font-medium">{info.label}</span>
-                  </div>
-                ))}
-                <div className="border-t border-white/10 pt-1.5 mt-1.5">
-                  <div className="flex items-center gap-2 text-slate-500">
-                    <span className="w-2.5 h-0.5 border-t border-dashed border-slate-500" />
-                    belongs_to
-                  </div>
-                  <div className="flex items-center gap-2 text-slate-500">
-                    <span className="w-2.5 h-0.5 bg-slate-500" />
-                    cross_domain
-                  </div>
+      {/* Main Graph Canvas & Inspector Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+        {/* Canvas Area */}
+        <div className="lg:col-span-3 glass-card p-4 relative overflow-hidden flex flex-col">
+          <div
+            ref={containerRef}
+            className="w-full h-[540px] bg-slate-950/70 rounded-2xl border border-white/5 relative overflow-hidden"
+          >
+            {loading ? (
+              <div className="h-full flex flex-col items-center justify-center space-y-3">
+                <Network className="h-12 w-12 text-blue-400 animate-pulse" />
+                <p className="text-sm text-slate-400">Synthesizing multi-domain semantic graph...</p>
+              </div>
+            ) : (
+              <div
+                style={{
+                  transform: `scale(${zoomLevel})`,
+                  transformOrigin: 'center center',
+                  transition: 'transform 0.15s ease-out',
+                  width: '100%',
+                  height: '100%',
+                }}
+              >
+                <svg ref={svgRef} width="100%" height="100%" className="w-full h-full select-none" />
+              </div>
+            )}
+
+            {/* Canvas Zoom & Legend Controls */}
+            <div className="absolute top-4 right-4 flex items-center gap-1.5 bg-slate-900/90 p-1.5 rounded-xl border border-white/10 shadow-lg backdrop-blur">
+              <button
+                type="button"
+                onClick={zoomIn}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                title="Zoom in"
+              >
+                <ZoomIn className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={zoomOut}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                title="Zoom out"
+              >
+                <ZoomOut className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={resetZoom}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                title="Reset zoom"
+              >
+                <Maximize2 className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Floating Domain Legend */}
+            <div className="absolute bottom-4 left-4 glass-card p-3 text-xs space-y-1.5 max-w-xs backdrop-blur-md">
+              <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider block mb-1">
+                Ontology Legend
+              </span>
+              {Object.entries(MAJOR_GROUPS).map(([k, info]) => (
+                <div key={k} className="flex items-center gap-2 text-slate-300">
+                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: info.color }} />
+                  <span className="truncate">{info.label}</span>
                 </div>
+              ))}
+              <div className="pt-1.5 border-t border-white/5 text-[11px] text-slate-400">
+                <span>Click any node to inspect papers & relationships.</span>
               </div>
             </div>
-          ) : (
-            <div className="graph-container bg-slate-950/50 rounded-lg border border-white/5 flex items-center justify-center">
-              <div className="text-center">
-                <Network className="h-16 w-16 text-blue-400/30 mx-auto mb-4" />
-                <p className="text-slate-400 text-sm">Fetch papers first to build the knowledge graph</p>
-              </div>
-            </div>
-          )}
+          </div>
         </div>
 
-        <div className="space-y-4">
-          <div className="glass-card p-4">
-            <h3 className="text-sm font-medium text-white mb-3">Graph Stats</h3>
-            {health ? (
-              <div className="space-y-2 text-sm">
-                <div className="flex justify-between"><span className="text-slate-400">Nodes</span><span className="text-white font-medium">{graphData?.nodes?.length ?? health.statistics?.concepts ?? 0}</span></div>
-                <div className="flex justify-between"><span className="text-slate-400">Edges</span><span className="text-white font-medium">{graphData?.links?.length ?? health.statistics?.relationships ?? 0}</span></div>
-                <div className="flex justify-between"><span className="text-slate-400">Density</span><span className="text-white font-medium">{(health.density * 100).toFixed(2)}%</span></div>
-                <div className="flex justify-between"><span className="text-slate-400">Health</span><span className="text-emerald-400 font-medium">{(health.health_score * 100).toFixed(0)}%</span></div>
+        {/* Inspector Panel */}
+        <div className="glass-card p-5 space-y-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2">
+                <Info className="h-4 w-4 text-blue-400" />
+                <h3 className="font-bold text-white text-sm">Node Inspector</h3>
               </div>
-            ) : (
-              <div className="h-20 animate-pulse bg-slate-700/50 rounded" />
-            )}
-          </div>
+              {selectedNode && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedNode(null)}
+                  className="p-1 rounded text-slate-400 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
 
-          <div className="glass-card p-4">
-            <h3 className="text-sm font-medium text-white mb-3">Emerging Clusters</h3>
-            {clusters.length > 0 ? (
-              <div className="space-y-2">
-                {clusters.slice(0, 5).map((c: any, i: number) => (
-                  <button key={i} onClick={() => handleVisualize(c.concept)}
-                    className="w-full text-left px-2 py-1.5 rounded text-sm text-slate-300 hover:bg-white/5 transition-colors">
-                    <div className="font-medium truncate">{c.concept}</div>
-                    <div className="text-xs text-slate-500">{c.paper_count} papers · {(c.emergence_score ?? 0).toFixed(1)} score</div>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-slate-500">No clusters detected yet</p>
-            )}
-          </div>
+            {selectedNode ? (
+              <div className="mt-4 space-y-4">
+                <div>
+                  <span
+                    className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border mb-1.5"
+                    style={{
+                      borderColor: MAJOR_GROUPS[selectedNode.group]?.color,
+                      color: MAJOR_GROUPS[selectedNode.group]?.color,
+                    }}
+                  >
+                    {MAJOR_GROUPS[selectedNode.group]?.label || selectedNode.group}
+                  </span>
+                  <h4 className="text-lg font-extrabold text-white leading-snug">{selectedNode.label}</h4>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Grounded in <strong className="text-white">{selectedNode.papersCount || 1}</strong> related publications.
+                  </p>
+                </div>
 
-          <div className="glass-card p-4">
-            <h3 className="text-sm font-medium text-white mb-3">Missing Links</h3>
-            {links.length > 0 ? (
-              <div className="space-y-1">
-                {links.slice(0, 4).map((l: any, i: number) => (
-                  <div key={i} className="text-xs text-slate-400">
-                    <span className="text-blue-300">{l.source}</span> ↔ <span className="text-purple-300">{l.target}</span>
-                    <div className="text-slate-500">{(l.confidence * 100).toFixed(0)}% confidence</div>
+                {/* Sample Papers List */}
+                {selectedNode.samplePapers && selectedNode.samplePapers.length > 0 && (
+                  <div className="space-y-2">
+                    <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block">
+                      Associated Literature:
+                    </span>
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                      {selectedNode.samplePapers.map((paperTitle, idx) => (
+                        <div
+                          key={idx}
+                          className="p-2 rounded-xl bg-slate-900/80 border border-white/5 text-xs text-slate-300 hover:text-white transition-colors"
+                        >
+                          <p className="line-clamp-2">{paperTitle}</p>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                ))}
+                )}
               </div>
             ) : (
-              <p className="text-xs text-slate-500">No missing links found</p>
+              <div className="py-16 text-center space-y-2">
+                <Network className="h-8 w-8 text-slate-600 mx-auto" />
+                <p className="text-sm font-medium text-slate-400">Select any node on the graph</p>
+                <p className="text-xs text-slate-500 max-w-xs mx-auto">
+                  Click a domain hub or concept leaf to examine connected research papers and explore hypotheses.
+                </p>
+              </div>
             )}
           </div>
+
+          {/* Action Buttons for selected node */}
+          {selectedNode && (
+            <div className="space-y-2 pt-4 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => navigate(`/research-chat`)}
+                className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition-colors flex items-center justify-center gap-1.5 shadow"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>Chat with AI on this topic</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(`/bottlenecks`)}
+                className="w-full py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 font-medium text-xs transition-colors flex items-center justify-center gap-1.5"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                <span>Check Bottlenecks</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

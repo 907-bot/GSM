@@ -1,55 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 import { Activity, Bell, Database, Save, Settings as SettingsIcon, Shield, Zap } from 'lucide-react'
 import { api, API_BASE } from '../api'
-
-type Preferences = {
-  sources: Record<string, boolean>
-  notifications: Record<string, boolean>
-  processing: Record<string, boolean>
-  cacheTtlSeconds: number
-  defaultPaperLimit: number
-  discoveryDomain: string
-  localOnly: boolean
-  retentionDays: number
-}
-
-const DEFAULT_PREFS: Preferences = {
-  sources: {
-    huggingface: true,
-    arxiv: true,
-    pubmed: true,
-    openalex: true,
-    biorxiv: true,
-    medrxiv: true,
-    core: false,
-  },
-  notifications: {
-    newPapers: true,
-    contradictions: true,
-    bottlenecks: true,
-    hypotheses: true,
-    dailyDigest: true,
-  },
-  processing: {
-    autoIndex: true,
-    replayOnNewData: true,
-    crossDomainAnalysis: true,
-    parallelFetch: true,
-  },
-  cacheTtlSeconds: 300,
-  defaultPaperLimit: 30,
-  discoveryDomain: '',
-  localOnly: false,
-  retentionDays: 90,
-}
-
-function loadPrefs(): Preferences {
-  try {
-    return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem('gsm_settings') || '{}') }
-  } catch {
-    return DEFAULT_PREFS
-  }
-}
+import { useSettingsStore } from '../store/settingsStore'
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
   return (
@@ -61,10 +13,15 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (checked: b
 }
 
 export function Settings() {
-  const [prefs, setPrefs] = useState<Preferences>(loadPrefs)
+  const { prefs, updateGroup, updateField, saveToStorage } = useSettingsStore()
   const [saved, setSaved] = useState(false)
   const [health, setHealth] = useState<any>(null)
   const [models, setModels] = useState<any>(null)
+
+  const enabledSources = useMemo(
+    () => Object.values(prefs.sources).filter(Boolean).length,
+    [prefs.sources]
+  )
 
   useEffect(() => {
     Promise.allSettled([api.health(), api.graphHealth(), api.memoryStats()])
@@ -78,19 +35,10 @@ export function Settings() {
     fetch(`${API_BASE}/llm/models`).then(r => r.json()).then(setModels).catch(() => setModels(null))
   }, [])
 
-  const enabledSources = useMemo(
-    () => Object.values(prefs.sources).filter(Boolean).length,
-    [prefs.sources]
-  )
-
-  const updateGroup = (group: 'sources' | 'notifications' | 'processing', key: string, value: boolean) => {
-    setPrefs(prev => ({ ...prev, [group]: { ...prev[group], [key]: value } }))
-  }
-
   const save = () => {
-    localStorage.setItem('gsm_settings', JSON.stringify(prefs))
+    saveToStorage()
     setSaved(true)
-    setTimeout(() => setSaved(false), 1800)
+    setTimeout(() => setSaved(false), 2000)
   }
 
   return (
@@ -130,15 +78,15 @@ export function Settings() {
           <div className="space-y-4">
             <label className="block text-sm text-slate-300">
               Default paper limit
-              <input type="number" min={5} max={100} value={prefs.defaultPaperLimit} onChange={e => setPrefs(prev => ({ ...prev, defaultPaperLimit: Number(e.target.value) }))} className="mt-1 w-full px-3 py-2 rounded bg-slate-800 text-slate-300 border border-slate-700 focus:outline-none focus:border-blue-500" />
+              <input type="number" min={5} max={100} value={prefs.defaultPaperLimit} onChange={e => updateField('defaultPaperLimit', Number(e.target.value))} className="mt-1 w-full px-3 py-2 rounded bg-slate-800 text-slate-300 border border-slate-700 focus:outline-none focus:border-blue-500" />
             </label>
             <label className="block text-sm text-slate-300">
               Cache TTL seconds
-              <input type="number" min={30} max={3600} value={prefs.cacheTtlSeconds} onChange={e => setPrefs(prev => ({ ...prev, cacheTtlSeconds: Number(e.target.value) }))} className="mt-1 w-full px-3 py-2 rounded bg-slate-800 text-slate-300 border border-slate-700 focus:outline-none focus:border-blue-500" />
+              <input type="number" min={30} max={3600} value={prefs.cacheTtlSeconds} onChange={e => updateField('cacheTtlSeconds', Number(e.target.value))} className="mt-1 w-full px-3 py-2 rounded bg-slate-800 text-slate-300 border border-slate-700 focus:outline-none focus:border-blue-500" />
             </label>
             <label className="block text-sm text-slate-300">
               Preferred discovery niche
-              <input type="text" value={prefs.discoveryDomain} onChange={e => setPrefs(prev => ({ ...prev, discoveryDomain: e.target.value }))} placeholder="e.g. graph neural networks" className="mt-1 w-full px-3 py-2 rounded bg-slate-800 text-slate-300 border border-slate-700 focus:outline-none focus:border-blue-500" />
+              <input type="text" value={prefs.discoveryDomain} onChange={e => updateField('discoveryDomain', e.target.value)} placeholder="e.g. quantum computing, CRISPR, diffusion models" className="mt-1 w-full px-3 py-2 rounded bg-slate-800 text-slate-300 border border-slate-700 focus:outline-none focus:border-blue-500" />
             </label>
           </div>
         </div>
@@ -183,11 +131,11 @@ export function Settings() {
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-sm text-slate-300">Local processing only</span>
-              <Toggle checked={prefs.localOnly} onChange={value => setPrefs(prev => ({ ...prev, localOnly: value }))} />
+              <Toggle checked={prefs.localOnly} onChange={value => updateField('localOnly', value)} />
             </div>
             <label className="block text-sm text-slate-300">
               Data retention days
-              <input type="number" min={1} max={3650} value={prefs.retentionDays} onChange={e => setPrefs(prev => ({ ...prev, retentionDays: Number(e.target.value) }))} className="mt-1 w-32 px-3 py-2 rounded bg-slate-800 text-slate-300 border border-slate-700 focus:outline-none focus:border-blue-500" />
+              <input type="number" min={1} max={3650} value={prefs.retentionDays} onChange={e => updateField('retentionDays', Number(e.target.value))} className="mt-1 w-32 px-3 py-2 rounded bg-slate-800 text-slate-300 border border-slate-700 focus:outline-none focus:border-blue-500" />
             </label>
           </div>
         </div>

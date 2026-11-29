@@ -23,9 +23,10 @@ async def get_current_user(
     """
     user = None
 
-    # Try JWT first
-    if credentials:
-        user = await auth_service.validate_token(credentials.credentials)
+    # Try JWT first (Authorization header or ?token= query param for SSE / EventSource)
+    token = credentials.credentials if credentials else request.query_params.get("token")
+    if token:
+        user = await auth_service.validate_token(token)
 
     # Fallback to API key
     if not user:

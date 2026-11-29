@@ -45,7 +45,9 @@ export const api = {
     request<{ id: string; payload: Record<string, any> }>(`/papers/${encodeURIComponent(id)}`),
 
   summarizePaper: (id: string): EventSource => {
-    return new EventSource(`${API_BASE}/papers/${encodeURIComponent(id)}/summarize`)
+    const token = localStorage.getItem('gsm_access_token') || localStorage.getItem('token')
+    const url = `${API_BASE}/papers/${encodeURIComponent(id)}/summarize${token ? `?token=${encodeURIComponent(token)}` : ''}`
+    return new EventSource(url)
   },
 
   extractKeyterms: (id: string) =>
@@ -58,10 +60,10 @@ export const api = {
       `/papers/${encodeURIComponent(id)}/relationships`
     ),
 
-  fetchLatestPapers: (query = '', maxResults = 25) =>
-    request<{ papers: any[]; total: number; source: string }>('/papers/fetch', {
+  fetchLatestPapers: (query = '', maxResults = 25, source = 'all', page = 1, forceRefresh = false) =>
+    request<{ papers: any[]; total: number; source: string; page?: number }>('/papers/fetch', {
       method: 'POST',
-      body: JSON.stringify({ query, max_results: maxResults }),
+      body: JSON.stringify({ query, max_results: maxResults, source, page, force_refresh: forceRefresh }),
     }),
 
   comparePapers: (paperIdA: string, paperIdB: string) =>

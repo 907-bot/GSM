@@ -86,6 +86,21 @@ class HypothesisGenerator:
         papers = await papers_result if inspect.isawaitable(papers_result) else papers_result
         if not isinstance(papers, list):
             papers = []
+
+        if len(papers) < 4:
+            try:
+                from ..agents.sources import ArxivSource
+                arxiv = ArxivSource()
+                fresh = await arxiv.search("cat:cs.AI OR cat:quant-ph OR cat:q-bio.BM", max_results=8)
+                for p in fresh:
+                    pid = p.get("source_id") or p.get("title", "")[:30]
+                    papers.append({"id": pid, "payload": p})
+                    try:
+                        await self.episodic.add_paper(pid, p)
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.warning("Dynamic arXiv fetch for hypotheses failed", error=str(e))
         return [
             {
                 "id": p.get("id"),

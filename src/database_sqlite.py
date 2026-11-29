@@ -270,7 +270,7 @@ class SQLiteBackend(DatabaseBackend):
         ))
 
     async def get_paper(self, paper_id: str) -> Optional[Dict[str, Any]]:
-        return await self._fetchone("SELECT * FROM papers WHERE id = ?", (paper_id,))
+        return await self._fetchone("SELECT * FROM papers WHERE id = ? OR source_id = ?", (paper_id, paper_id))
 
     async def search_papers(self, query: str = "", source: Optional[str] = None,
                              category: Optional[str] = None,

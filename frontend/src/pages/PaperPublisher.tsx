@@ -68,6 +68,7 @@ export function PaperPublisher() {
   const [paper, setPaper] = useState<any | null>(null)
   const [generating, setGenerating] = useState(false)
   const [activeTab, setActiveTab] = useState<'article' | 'latex' | 'bibtex' | 'markdown' | 'review'>('article')
+  const [paperTheme, setPaperTheme] = useState<'academic' | 'dark'>('academic')
 
   // Edit/Regenerate State
   const [editingSection, setEditingSection] = useState<string | null>(null)
@@ -424,93 +425,142 @@ export function PaperPublisher() {
             </div>
           </div>
 
-          {/* View Switcher Tabs */}
-          <div className="flex bg-slate-900/60 p-1.5 rounded-2xl border border-white/10 w-fit print:hidden">
-            <button
-              onClick={() => setActiveTab('article')}
-              className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
-                activeTab === 'article' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <FileText className="w-4 h-4" />
-              <span>Formatted Article</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('latex')}
-              className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
-                activeTab === 'latex' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <FileCode className="w-4 h-4" />
-              <span>LaTeX Source (.tex)</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('bibtex')}
-              className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
-                activeTab === 'bibtex' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <BookOpen className="w-4 h-4" />
-              <span>BibTeX Citations (.bib)</span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('markdown')}
-              className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
-                activeTab === 'markdown' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <FileText className="w-4 h-4" />
-              <span>Markdown</span>
-            </button>
-
-            {review && (
+          {/* View Switcher Tabs & Academic Sheet Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
+            <div className="flex bg-slate-900/60 p-1.5 rounded-2xl border border-white/10 w-fit">
               <button
-                onClick={() => setActiveTab('review')}
+                onClick={() => setActiveTab('article')}
                 className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
-                  activeTab === 'review' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30' : 'text-slate-400 hover:text-white'
+                  activeTab === 'article' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <ShieldCheck className="w-4 h-4" />
-                <span>Peer Review Report</span>
+                <FileText className="w-4 h-4" />
+                <span>Formatted Article</span>
               </button>
+
+              <button
+                onClick={() => setActiveTab('latex')}
+                className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
+                  activeTab === 'latex' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <FileCode className="w-4 h-4" />
+                <span>LaTeX Source (.tex)</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('bibtex')}
+                className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
+                  activeTab === 'bibtex' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <BookOpen className="w-4 h-4" />
+                <span>BibTeX Citations (.bib)</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('markdown')}
+                className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
+                  activeTab === 'markdown' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <FileText className="w-4 h-4" />
+                <span>Markdown</span>
+              </button>
+
+              {review && (
+                <button
+                  onClick={() => setActiveTab('review')}
+                  className={`px-5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 ${
+                    activeTab === 'review' ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/30' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Peer Review Report</span>
+                </button>
+              )}
+            </div>
+
+            {activeTab === 'article' && (
+              <div className="flex items-center gap-1 bg-slate-900/80 p-1 rounded-xl border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setPaperTheme('academic')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                    paperTheme === 'academic' ? 'bg-white text-slate-900 shadow-md font-bold' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Academic Sheet (Preprint View)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaperTheme('dark')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+                    paperTheme === 'dark' ? 'bg-indigo-600 text-white shadow-md font-bold' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Dark Editor
+                </button>
+              </div>
             )}
           </div>
 
           {/* TAB 1: Formatted Article View */}
           {activeTab === 'article' && (
-            <div className="rounded-3xl bg-slate-900/90 border border-white/10 p-10 md:p-14 shadow-2xl space-y-10 font-sans print:border-none print:shadow-none print:p-0">
+            <div
+              className={`printable-paper-document max-w-4xl mx-auto rounded-3xl p-10 md:p-16 space-y-8 transition-colors ${
+                paperTheme === 'academic'
+                  ? 'paper-academic-sheet bg-white text-slate-900 shadow-2xl border border-slate-200 font-serif'
+                  : 'bg-slate-900/90 border border-white/10 text-white shadow-2xl font-sans'
+              }`}
+            >
               {/* Paper Title & Authors Block */}
-              <div className="text-center space-y-4 pb-8 border-b border-white/10">
-                <div className="inline-block px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-300 text-xs font-semibold mb-2">
-                  Prepared for {paper.venue} ({paper.venue_info?.style || 'Peer Review'})
+              <div className={`text-center space-y-3 pb-6 border-b ${paperTheme === 'academic' ? 'border-slate-200' : 'border-white/10'}`}>
+                <div className="inline-block">
+                  <span className={`text-[10px] font-mono tracking-widest uppercase px-3 py-1 rounded-full ${
+                    paperTheme === 'academic' ? 'bg-slate-100 text-slate-600 border border-slate-200' : 'bg-blue-500/10 border border-blue-500/20 text-blue-300'
+                  }`}>
+                    Preprint • Prepared for {paper.venue} ({paper.venue_info?.style || 'Peer Review'})
+                  </span>
                 </div>
-                <h1 className="text-3xl md:text-4xl font-extrabold text-white tracking-tight leading-tight max-w-4xl mx-auto">
+                <h1 className={`text-2xl md:text-3xl font-extrabold tracking-tight leading-snug max-w-3xl mx-auto ${
+                  paperTheme === 'academic' ? 'text-slate-950 font-serif' : 'text-white'
+                }`}>
                   {paper.title}
                 </h1>
 
-                <div className="pt-2 text-slate-300 text-sm space-y-1">
-                  <p className="font-bold text-white text-base">
+                <div className="pt-2 space-y-1">
+                  <p className={`font-bold text-sm ${paperTheme === 'academic' ? 'text-slate-800' : 'text-white'}`}>
                     {paper.authors?.map((a: any) => a.name).join(', ')}
                   </p>
-                  <p className="text-slate-400 text-xs">{paper.authors?.[0]?.affiliation}</p>
-                  <p className="text-slate-500 text-xs font-mono">{paper.authors?.[0]?.email}</p>
+                  <p className={`text-xs ${paperTheme === 'academic' ? 'text-slate-600 italic' : 'text-slate-400'}`}>
+                    {paper.authors?.[0]?.affiliation}
+                  </p>
+                  <p className={`text-xs font-mono ${paperTheme === 'academic' ? 'text-slate-500' : 'text-slate-500'}`}>
+                    {paper.authors?.[0]?.email}
+                  </p>
                 </div>
               </div>
 
               {/* Abstract Callout */}
-              <div className="p-7 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 space-y-3 relative group">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-extrabold text-indigo-300 uppercase tracking-widest">Abstract</h3>
+              <div className={`p-6 rounded-2xl relative group ${
+                paperTheme === 'academic'
+                  ? 'border-y border-slate-300 bg-slate-50/50 my-6'
+                  : 'bg-indigo-950/30 border border-indigo-500/20'
+              }`}>
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className={`text-xs font-bold uppercase tracking-widest text-center flex-1 ${
+                    paperTheme === 'academic' ? 'text-slate-800' : 'text-indigo-300'
+                  }`}>
+                    Abstract
+                  </h3>
                   <button
                     type="button"
                     onClick={() => {
                       setEditingSection('abstract')
                       setEditText(paper.sections.abstract || '')
                     }}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-xs flex items-center gap-1"
+                    className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-white/10 text-xs flex items-center gap-1 print:hidden"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                     <span>Edit</span>
@@ -543,24 +593,34 @@ export function PaperPublisher() {
                     </div>
                   </div>
                 ) : (
-                  <p className="text-slate-200 text-sm leading-relaxed italic">{paper.sections.abstract}</p>
+                  <p className={`text-xs md:text-sm leading-relaxed text-justify italic ${
+                    paperTheme === 'academic' ? 'text-slate-800' : 'text-slate-200'
+                  }`}>
+                    {paper.sections.abstract}
+                  </p>
                 )}
 
-                <div className="pt-2 text-xs text-slate-400">
-                  <strong className="text-slate-300">Keywords:</strong> {paper.keywords?.join(', ')}
+                <div className={`pt-2 text-xs ${paperTheme === 'academic' ? 'text-slate-600' : 'text-slate-400'}`}>
+                  <strong>Keywords:</strong> {paper.keywords?.join(', ')}
                 </div>
               </div>
 
               {/* Academic Sections */}
-              <div className="space-y-12">
+              <div className="space-y-10">
                 {Object.entries(SECTION_TITLES).map(([secKey, secTitle]) => {
                   if (secKey === 'abstract') return null
                   const content = paper.sections[secKey] || ''
 
                   return (
-                    <section key={secKey} className="space-y-4 relative group">
-                      <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                        <h2 className="text-xl font-bold text-white tracking-tight">{secTitle}</h2>
+                    <section key={secKey} className="space-y-3 relative group">
+                      <div className={`flex items-center justify-between pb-1.5 border-b ${
+                        paperTheme === 'academic' ? 'border-slate-200' : 'border-white/10'
+                      }`}>
+                        <h2 className={`text-base md:text-lg font-bold tracking-tight ${
+                          paperTheme === 'academic' ? 'text-slate-900 font-serif' : 'text-white'
+                        }`}>
+                          {secTitle}
+                        </h2>
 
                         {/* Section Actions */}
                         <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity print:hidden">
@@ -570,7 +630,7 @@ export function PaperPublisher() {
                               setEditingSection(secKey)
                               setEditText(content)
                             }}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-xs flex items-center gap-1"
+                            className="p-1.5 rounded-lg bg-white/10 text-xs flex items-center gap-1"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                             <span>Edit</span>
@@ -623,7 +683,9 @@ export function PaperPublisher() {
                           </div>
                         </div>
                       ) : (
-                        <div className="text-slate-200 text-sm leading-relaxed whitespace-pre-wrap space-y-3">
+                        <div className={`text-xs md:text-sm leading-relaxed whitespace-pre-wrap text-justify space-y-3 ${
+                          paperTheme === 'academic' ? 'text-slate-800' : 'text-slate-200'
+                        }`}>
                           {content}
                         </div>
                       )}
@@ -633,9 +695,15 @@ export function PaperPublisher() {
               </div>
 
               {/* References */}
-              <div className="pt-8 border-t border-white/10 space-y-4">
-                <h2 className="text-xl font-bold text-white tracking-tight">10. References</h2>
-                <pre className="p-5 rounded-2xl bg-slate-950/70 border border-white/10 text-xs text-slate-400 font-mono overflow-x-auto">
+              <div className={`pt-6 border-t space-y-3 ${paperTheme === 'academic' ? 'border-slate-300' : 'border-white/10'}`}>
+                <h2 className={`text-base md:text-lg font-bold tracking-tight ${paperTheme === 'academic' ? 'text-slate-900' : 'text-white'}`}>
+                  10. References
+                </h2>
+                <pre className={`p-4 rounded-xl text-xs font-mono overflow-x-auto ${
+                  paperTheme === 'academic'
+                    ? 'bg-slate-50 text-slate-700 border border-slate-200'
+                    : 'bg-slate-950/70 border border-white/10 text-slate-400'
+                }`}>
                   {paper.bibtex}
                 </pre>
               </div>

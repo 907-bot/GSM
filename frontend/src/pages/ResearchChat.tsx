@@ -17,9 +17,15 @@ const SUGGESTED_PROMPTS = [
 ]
 
 async function streamChat(messages: { role: string; content: string }[]): Promise<AsyncGenerator<string, void, unknown>> {
+  const token = localStorage.getItem('gsm_access_token') || localStorage.getItem('token')
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
+
   const response = await fetch(`${API_BASE}/llm/chat/stream`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ messages, use_graph_context: true, max_context_papers: 5 }),
   })
 

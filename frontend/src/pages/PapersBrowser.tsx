@@ -69,7 +69,11 @@ export function PapersBrowser() {
     setError(null)
     try {
       const data = await api.listPapers(1, 100)
-      const paperList = data.data ?? []
+      let paperList = data.data ?? []
+      if (paperList.length === 0) {
+        const fetched = await api.fetchLatestPapers('', 25)
+        paperList = fetched.papers ?? []
+      }
       setPapers(paperList)
 
       // Auto-select paper from URL param or first

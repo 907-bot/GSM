@@ -127,7 +127,7 @@ export function BottleneckDashboard() {
                   <h3 className="text-xl font-semibold text-white mb-2">{item.major_bottleneck || item.description}</h3>
                   <p className="text-sm text-slate-400 mb-3">{item.description}</p>
                   {item.suggested_approaches?.length > 0 && (
-                    <div>
+                    <div className="mb-3">
                       <span className="text-xs text-slate-500 uppercase tracking-wider">Suggested Approaches:</span>
                       {item.suggested_approaches.map((a: string, j: number) => (
                         <div key={j} className="flex items-center gap-2 text-sm text-slate-300 mt-1">
@@ -135,6 +135,18 @@ export function BottleneckDashboard() {
                           {a}
                         </div>
                       ))}
+                    </div>
+                  )}
+                  {item.evidence_papers?.length > 0 && (
+                    <div className="pt-2 border-t border-white/5">
+                      <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Literature Evidence:</span>
+                      <div className="flex flex-wrap gap-1.5 mt-1">
+                        {item.evidence_papers.map((ep: string, k: number) => (
+                          <span key={k} className="text-xs px-2 py-0.5 rounded bg-slate-800/80 text-orange-300/90 border border-orange-500/20 font-mono">
+                            {ep}
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>

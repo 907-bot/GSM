@@ -38,6 +38,10 @@ export function PaperComparison() {
     queryKey: ['comparison-papers'],
     queryFn: async () => {
       const { data } = await api.listPapers(1, 100)
+      if (!data || data.length === 0) {
+        const fetched = await api.fetchLatestPapers('', 30)
+        return (fetched.papers || []).map(normalizePaper).filter((paper: PaperInfo) => paper.id)
+      }
       return (data || []).map(normalizePaper).filter((paper: PaperInfo) => paper.id)
     },
   })

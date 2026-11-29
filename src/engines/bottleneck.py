@@ -67,6 +67,36 @@ class BottleneckEngine:
             if p.get("id") not in seen_ids:
                 matched_papers.append(p)
                 seen_ids.add(p.get("id"))
+
+        # If memory has few papers in this field, fetch fresh preprints directly from arXiv
+        if len(matched_papers) < 3:
+            logger.info("Few papers in memory for field, fetching fresh preprints from arXiv", field=field)
+            try:
+                from ..agents.sources import ArxivSource
+                arxiv = ArxivSource()
+                arxiv_field_queries = {
+                    "Cancer Research": "cat:q-bio.NC OR (cancer AND oncology)",
+                    "Drug Discovery": "cat:q-bio.BM OR (drug discovery AND target)",
+                    "AI/ML": "cat:cs.AI OR cat:cs.LG",
+                    "Materials Science": "cat:cond-mat.mtrl-sci OR (materials AND crystal)",
+                    "Quantum Computing": "cat:quant-ph AND (qubit OR entanglement OR algorithm)",
+                    "Physics": "cat:cond-mat OR cat:hep-th OR cat:astro-ph",
+                    "Genetics": "cat:q-bio.GN OR (genomics AND CRISPR)",
+                    "Neuroscience": "cat:q-bio.NC OR (neuroscience AND synaptic)",
+                }
+                q = arxiv_field_queries.get(field, field)
+                fetched = await arxiv.search(q, max_results=6)
+                for p in fetched:
+                    pid = p.get("source_id") or p.get("title", "")[:30]
+                    if pid not in seen_ids:
+                        matched_papers.append({"id": pid, "payload": p})
+                        seen_ids.add(pid)
+                        try:
+                            await self.episodic.add_paper(pid, p)
+                        except Exception:
+                            pass
+            except Exception as e:
+                logger.warning("Dynamic arXiv fetch for bottleneck failed", error=str(e))
         
         logger.info("Bottleneck analysis papers", field=field, matched=len(matched_papers))
         

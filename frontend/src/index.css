@@ -90,3 +90,80 @@
   font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
   user-select: none;
 }
+
+/* ==========================================================================
+   ACADEMIC PRINT & PDF STYLESHEET
+   ========================================================================== */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 20mm 18mm 20mm 18mm;
+  }
+
+  *, *::before, *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+    font-size: 11pt !important;
+    line-height: 1.5 !important;
+  }
+
+  /* Hide app shell, sidebar navigation, headers, toolbars, buttons */
+  nav,
+  aside,
+  header,
+  button,
+  .print\:hidden,
+  .app-sidebar,
+  .app-header,
+  .no-print {
+    display: none !important;
+  }
+
+  main,
+  #root,
+  .printable-paper-document {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+  }
+
+  .paper-academic-sheet {
+    background: #ffffff !important;
+    color: #111827 !important;
+    font-family: 'Times New Roman', Times, 'Computer Modern', Georgia, serif !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  .paper-academic-sheet h1,
+  .paper-academic-sheet h2,
+  .paper-academic-sheet h3 {
+    color: #000000 !important;
+    page-break-after: avoid;
+    break-after: avoid;
+  }
+
+  .paper-academic-sheet section {
+    page-break-inside: auto;
+  }
+
+  .paper-academic-sheet pre,
+  .paper-academic-sheet blockquote {
+    page-break-inside: avoid;
+    break-inside: avoid;
+    border-left: 2px solid #cbd5e1 !important;
+    background: #f8fafc !important;
+    color: #334155 !important;
+  }
+}

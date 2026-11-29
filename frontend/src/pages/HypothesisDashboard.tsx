@@ -112,7 +112,7 @@ export function HypothesisDashboard() {
                     </div>
                   )}
                   {item.suggested_experiments?.length > 0 && (
-                    <div className="p-3 rounded-lg bg-white/5 border border-white/10">
+                    <div className="p-3 rounded-lg bg-white/5 border border-white/10 mb-3">
                       <div className="flex items-center gap-1 mb-2">
                         <Beaker className="h-4 w-4 text-blue-400" />
                         <span className="text-sm font-medium text-blue-300">Suggested Experiments</span>
@@ -120,6 +120,23 @@ export function HypothesisDashboard() {
                       {item.suggested_experiments.map((exp: string, j: number) => (
                         <p key={j} className="text-sm text-slate-300 mt-1">• {exp}</p>
                       ))}
+                    </div>
+                  )}
+                  {item.evidence_items?.length > 0 && (
+                    <div className="pt-2 border-t border-white/5 space-y-1.5">
+                      <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Cited Grounding Papers:</span>
+                      <div className="space-y-1">
+                        {item.evidence_items.map((ei: any, k: number) => (
+                          <div key={k} className="flex items-center justify-between text-xs p-1.5 rounded bg-slate-800/60 border border-white/5">
+                            <span className="text-slate-300 truncate max-w-md font-medium">{ei.title || ei.paper_id}</span>
+                            {ei.url && (
+                              <a href={ei.url} target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:text-blue-300 shrink-0 ml-2 underline">
+                                Source Link
+                              </a>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>

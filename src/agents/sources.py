@@ -17,8 +17,9 @@ class ArxivSource:
         start: int = 0,
         categories: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
+        search_q = query if (query.startswith("cat:") or "all:" in query or "ti:" in query) else f"all:{query}"
         params = {
-            "search_query": f"all:{query}",
+            "search_query": search_q,
             "start": start,
             "max_results": max_results,
             "sortBy": "submittedDate",
