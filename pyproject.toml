@@ -40,8 +40,7 @@ dependencies = [
     # Graph Database
     "neo4j>=5.17.0",
 
-    # Embeddings
-    "sentence-transformers>=2.2.0",
+    # Packaging utilities
     "packaging>=23.0",
 
     # Data Processing
@@ -77,7 +76,11 @@ dev = [
     "mypy>=1.8.0",
     "pre-commit>=3.6.0",
 ]
+embeddings = [
+    "sentence-transformers>=2.2.0",
+]
 ml = [
+    "sentence-transformers>=2.2.0",
     "torch>=2.1.0",
     "torch-geometric>=2.4.0",
     "dgl>=2.0.0",
@@ -85,7 +88,7 @@ ml = [
 ]
 spacy = ["scispacy>=0.5.3"]
 all = [
-    "gsm-os[dev,ml,spacy]",
+    "gsm-os[dev,embeddings,ml,spacy]",
 ]
 
 [project.scripts]
@@ -96,7 +99,8 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["."]
+include = ["src*"]
 
 [tool.ruff]
 line-length = 100

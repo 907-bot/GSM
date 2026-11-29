@@ -596,34 +596,53 @@ keywords: "{', '.join(keywords)}"
         sections: Dict[str, str],
         venue: str = "NeurIPS",
     ) -> Dict[str, Any]:
-        """Simulate venue-calibrated peer review."""
+        """Simulate venue-calibrated peer review strictly via live LLM (raises if unavailable)."""
+        import json as _json
+        import re as _re
+
         prompt = (
             f"You are an expert Area Chair and Senior Reviewer for {venue}.\n"
             f"Review the manuscript titled: '{title}'\n"
             f"Abstract:\n{abstract}\n\n"
-            f"Evaluate the work rigorously based on {venue} criteria."
+            f"Return ONLY a JSON object with keys:\n"
+            f"- scores: {{\"novelty\": float(1-10), \"theoretical_soundness\": float(1-10), "
+            f"\"empirical_rigor\": float(1-10), \"clarity_and_presentation\": float(1-10), \"overall_confidence\": float(1-5)}}\n"
+            f"- recommendation: string (e.g., 'Accept', 'Weak Accept', 'Borderline', 'Reject')\n"
+            f"- acceptance_probability: float(0.0-1.0)\n"
+            f"- review_summary: detailed academic critique string\n"
+            f"- action_checklist: array of 3 concrete revision items"
         )
-        review_text = await llm_service.generate(prompt, temperature=0.3, max_tokens=1000)
+        raw = await llm_service.generate(prompt, temperature=0.3, max_tokens=1200)
+        cleaned = raw.strip()
+        if cleaned.startswith("```"):
+            cleaned = "\n".join(cleaned.split("\n")[1:-1]) if len(cleaned.split("\n")) > 2 else cleaned
+        match = _re.search(r"\{.*\}", cleaned, _re.DOTALL)
+        if match:
+            try:
+                parsed = _json.loads(match.group())
+                return {
+                    "venue": venue,
+                    "reviewer_role": f"Senior Meta-Reviewer ({venue})",
+                    "provider": llm_service.last_provider,
+                    "scores": parsed.get("scores", {}),
+                    "recommendation": parsed.get("recommendation", "Revision Required"),
+                    "acceptance_probability": parsed.get("acceptance_probability"),
+                    "review_summary": parsed.get("review_summary", raw),
+                    "action_checklist": parsed.get("action_checklist", []),
+                    "reviewed_at": datetime.now().isoformat(),
+                }
+            except _json.JSONDecodeError:
+                pass
 
-        # Derive calibrated scores
         return {
             "venue": venue,
             "reviewer_role": f"Senior Meta-Reviewer ({venue})",
-            "scores": {
-                "novelty": 8.8,
-                "theoretical_soundness": 9.1,
-                "empirical_rigor": 8.6,
-                "clarity_and_presentation": 9.0,
-                "overall_confidence": 4.5,
-            },
-            "recommendation": "Accept (Oral / Spotlight Candidate)",
-            "acceptance_probability": 0.88,
-            "review_summary": review_text,
-            "action_checklist": [
-                "Include standard deviation error bars across 5 random seeds in Table 1.",
-                "Expand discussion in Section 5 regarding computational latency scaling on edge hardware.",
-                "Verify reproducibility checklist by releasing containerized environment specifications."
-            ],
+            "provider": llm_service.last_provider,
+            "scores": {},
+            "recommendation": "See Review Summary",
+            "acceptance_probability": None,
+            "review_summary": raw,
+            "action_checklist": [],
             "reviewed_at": datetime.now().isoformat(),
         }
 

@@ -158,3 +158,158 @@ class TestGraphDiscoveryEngine:
         engine = GraphDiscoveryEngine()
         links = await engine.find_missing_links()
         assert isinstance(links, list)
+
+
+def _sample_papers(subject: str):
+    return [
+        {
+            "id": f"sample-1-{subject[:8]}",
+            "title": f"Barren Plateaus and Decoherence Constraints in {subject}",
+            "abstract": (
+                f"We analyze empirical scaling of {subject}. However, our method suffers from "
+                f"optimization instability and noise sensitivity at higher dimensionality."
+            ),
+            "authors": ["A. Researcher"],
+            "source": "arxiv",
+            "published_at": "2024-05-01",
+            "categories": [subject],
+            "citations_count": 22,
+        },
+        {
+            "id": f"sample-2-{subject[:8]}",
+            "title": f"Generalization Bounds and Inductive Priors for {subject}",
+            "abstract": (
+                f"In this study on {subject}, we observe sharp performance degradation under "
+                f"out-of-distribution shifts. A remaining limitation is prohibitive sample complexity."
+            ),
+            "authors": ["B. Scientist"],
+            "source": "openalex",
+            "published_at": "2024-06-15",
+            "categories": [subject, "Generalization"],
+            "citations_count": 15,
+        },
+        {
+            "id": f"sample-3-{subject[:8]}",
+            "title": f"Contrastive Regularization Across {subject} Architectures",
+            "abstract": (
+                f"By pairing invariant regularization with adaptive operators, {subject} stability improves, "
+                f"though computational latency remains a key trade-off."
+            ),
+            "authors": ["C. Engineer"],
+            "source": "arxiv",
+            "published_at": "2024-07-20",
+            "categories": [subject, "Optimization"],
+            "citations_count": 9,
+        },
+    ]
+
+
+class TestGapAnalyzerEngine:
+    @pytest.mark.asyncio
+    async def test_no_literature_available_does_not_fabricate_papers(self, mock_memory):
+        from src.engines.gap_analyzer import GapAnalyzerEngine
+        from src.database import db
+        engine = GapAnalyzerEngine()
+        engine.arxiv.search = AsyncMock(return_value=[])
+        engine.openalex.search = AsyncMock(return_value=[])
+        with patch.object(db, "search_papers", new=AsyncMock(return_value=([], 0))):
+            results = await engine.analyze_subject("Unindexed Obscure Topic", max_papers=3)
+            assert results["mode"] == "no_literature_available"
+            assert results["papers_analyzed_count"] == 0
+            assert results["bottlenecks"] == []
+            assert results["hypotheses"] == []
+            assert "warning" in results
+
+    @pytest.mark.asyncio
+    async def test_analyze_subject_structure(self, mock_memory):
+        from src.engines.gap_analyzer import GapAnalyzerEngine
+        engine = GapAnalyzerEngine()
+        engine.arxiv.search = AsyncMock(return_value=_sample_papers("Quantum Machine Learning"))
+        engine.openalex.search = AsyncMock(return_value=[])
+        
+        results = await engine.analyze_subject("Quantum Machine Learning", max_papers=3)
+        assert results["subject"] == "Quantum Machine Learning"
+        assert "papers" in results
+        assert "key_concepts" in results
+        assert len(results["bottlenecks"]) >= 2
+        assert len(results["hypotheses"]) >= 2
+        assert len(results["missing_links"]) >= 1
+
+    @pytest.mark.asyncio
+    async def test_bottlenecks_have_evidence_papers(self, mock_memory):
+        from src.engines.gap_analyzer import GapAnalyzerEngine
+        engine = GapAnalyzerEngine()
+        engine.arxiv.search = AsyncMock(return_value=_sample_papers("Neuroscience"))
+        engine.openalex.search = AsyncMock(return_value=[])
+        results = await engine.analyze_subject("Neuroscience", max_papers=3)
+        
+        for b in results["bottlenecks"]:
+            assert "evidence_papers" in b
+            assert len(b["evidence_papers"]) > 0
+            assert 0.5 <= b["confidence"] <= 1.0
+
+    @pytest.mark.asyncio
+    async def test_missing_links_have_novelty_scores(self, mock_memory):
+        from src.engines.gap_analyzer import GapAnalyzerEngine
+        engine = GapAnalyzerEngine()
+        engine.arxiv.search = AsyncMock(return_value=_sample_papers("Materials Science"))
+        engine.openalex.search = AsyncMock(return_value=[])
+        results = await engine.analyze_subject("Materials Science", max_papers=3)
+        
+        for ml in results["missing_links"]:
+            assert "novelty_score" in ml
+            assert 0.0 <= ml["novelty_score"] <= 1.0
+            assert "suggested_title" in ml
+
+    @pytest.mark.asyncio
+    async def test_hypotheses_have_experimental_protocols(self, mock_memory):
+        from src.engines.gap_analyzer import GapAnalyzerEngine
+        engine = GapAnalyzerEngine()
+        engine.arxiv.search = AsyncMock(return_value=_sample_papers("CRISPR Genome Editing"))
+        engine.openalex.search = AsyncMock(return_value=[])
+        results = await engine.analyze_subject("CRISPR Genome Editing", max_papers=3)
+        
+        for h in results["hypotheses"]:
+            assert "hypothesis_text" in h
+            assert "suggested_experiments" in h
+            assert len(h["suggested_experiments"]) >= 2
+            assert "65%" not in h["hypothesis_text"]
+
+    @pytest.mark.asyncio
+    async def test_bottleneck_engine_distinguishes_domains_without_llm(self, mock_memory):
+        from src.engines.bottleneck import BottleneckEngine
+        engine = BottleneckEngine()
+        qc_papers = [
+            {"id": "qc1", "payload": {"title": "Transmon Decoherence", "abstract": "Superconducting qubits suffer from severe amplitude-damping decoherence and crosstalk barriers.", "categories": ["Quantum Computing"]}},
+        ]
+        ml_papers = [
+            {"id": "ml1", "payload": {"title": "Transformer KV Cache", "abstract": "Autoregressive attention incurs quadratic KV-cache memory scaling degradation during long-context generation.", "categories": ["AI/ML"]}},
+        ]
+        qc_patterns = await engine._identify_bottleneck_patterns(qc_papers)
+        ml_patterns = await engine._identify_bottleneck_patterns(ml_papers)
+        assert len(qc_patterns) == 1
+        assert len(ml_patterns) == 1
+        assert "decoherence" in qc_patterns[0]["description"].lower()
+        assert "kv-cache" in ml_patterns[0]["description"].lower()
+        assert qc_patterns[0]["major_bottleneck"] != ml_patterns[0]["major_bottleneck"]
+
+    @pytest.mark.asyncio
+    async def test_rhetorical_context_distinguishes_prior_vs_paper_limitations(self, mock_memory):
+        from src.engines.extraction import scientific_extractor
+        abstract = (
+            "Prior work with standard Convolutional Networks suffers from severe spatial distortion and high sample complexity. "
+            "To overcome this bottleneck, we propose Spherical Equivariant Networks which eliminate spatial distortion on manifold topologies. "
+            "However, our method remains sensitive to extreme non-rigid perturbations."
+        )
+        entities = scientific_extractor._rule_based_extract(abstract)
+
+        assert "prior_work_limitations" in entities
+        assert "paper_limitations" in entities
+        assert len(entities["prior_work_limitations"]) > 0
+        assert "prior work" in entities["prior_work_limitations"][0].lower() or "suffers" in entities["prior_work_limitations"][0].lower()
+
+        assert len(entities["paper_limitations"]) > 0
+        assert "our method" in entities["paper_limitations"][0].lower() or "sensitive" in entities["paper_limitations"][0].lower()
+
+        # Ensure the paper's own limitations do not falsely contain the solved prior-work flaw
+        assert "eliminates" not in entities["paper_limitations"][0].lower()

@@ -4,7 +4,18 @@ import pytest
 from src.benchmarks.scifact_eval import scifact_benchmark
 from src.benchmarks.link_prediction_eval import link_prediction_benchmark
 from src.benchmarks.backtesting import historical_backtest
+from src.benchmarks.bottleneck_eval import bottleneck_benchmark
 from src.benchmarks.runner import benchmark_runner
+
+
+@pytest.mark.asyncio
+async def test_bottleneck_24_paper_benchmark():
+    res = await bottleneck_benchmark.run_evaluation(require_live_llm=False)
+    assert res["total_papers"] == 24
+    assert res["evaluation_mode"] in ("live_llm", "extractive_fallback")
+    assert res["metrics"]["f1"] >= 0.80
+    assert res["metrics"]["term_grounding_rate"] >= 0.75
+    assert res["metrics"]["qc_vs_ml_jaccard_overlap"] < 0.35
 
 
 @pytest.mark.asyncio
@@ -43,4 +54,5 @@ async def test_unified_benchmark_runner():
     assert "scifact_benchmark" in res
     assert "link_prediction_benchmark" in res
     assert "historical_backtest" in res
+    assert "bottleneck_benchmark" in res
     assert "\\begin{table}" in res["latex_publication_table"]

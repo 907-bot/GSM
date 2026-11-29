@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_TASKS: int = 10
     BATCH_SIZE: int = 100
     EMBEDDING_MODEL: str = "all-MiniLM-L6-v2"
+    EMBEDDING_BACKEND: str = "auto"
+
+    # Explicit Demo / Fallback Policy (strictly disabled by default)
+    ALLOW_DEMO_MODE: bool = False
 
     # Security
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:3003"
@@ -83,6 +87,23 @@ class Settings(BaseSettings):
     # Monitoring
     PROMETHEUS_PORT: int = 9090
     LOG_LEVEL: str = "INFO"
+
+    def validate_security(self) -> None:
+        """Refuse production startup if JWT_SECRET_KEY is insecure or a known placeholder."""
+        insecure_secrets = {
+            "",
+            "change-me-in-production-use-a-strong-random-key",
+            "change-me-to-a-random-64-char-string",
+            "secret",
+            "changeme",
+        }
+        if self.ENVIRONMENT.lower() == "production":
+            if self.JWT_SECRET_KEY in insecure_secrets or len(self.JWT_SECRET_KEY) < 32:
+                raise RuntimeError(
+                    "SECURITY ERROR: Refusing to start in production with default or weak JWT_SECRET_KEY. "
+                    "Set a strong random JWT_SECRET_KEY (>= 32 chars) in environment/.env, or set "
+                    "ENVIRONMENT=development for local testing."
+                )
 
 
 @lru_cache()

@@ -33,6 +33,11 @@ export function GapFinder() {
 
   const [query, setQuery] = useState(initialQuery || 'Quantum Machine Learning')
   const [loading, setLoading] = useState(false)
+  const [progress, setProgress] = useState<{ percent: number; stage: string; message: string }>({
+    percent: 0,
+    stage: 'Initializing',
+    message: 'Starting literature discovery...',
+  })
   const [results, setResults] = useState<any | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<'all' | 'bottlenecks' | 'contradictions' | 'missing' | 'hypotheses'>('all')
@@ -43,13 +48,55 @@ export function GapFinder() {
 
     setLoading(true)
     setError(null)
+    setProgress({
+      percent: 5,
+      stage: 'Dispatching',
+      message: `Initiating multi-source literature retrieval for "${q}"...`,
+    })
 
     try {
-      const data = await api.analyzeGaps(q, 15)
-      setResults(data)
+      // 1. Dispatch asynchronous gap analysis
+      const dispatchRes = await api.analyzeGapsAsync(q, 15)
+      const taskId = dispatchRes.task_id
+
+      // 2. Poll progress every 1.2 seconds until completion
+      let completed = false
+      let attempts = 0
+      const maxAttempts = 150 // up to 3 minutes
+
+      while (!completed && attempts < maxAttempts) {
+        attempts++
+        await new Promise((resolve) => setTimeout(resolve, 1200))
+        const statusData = await api.getGapAnalysisStatus(taskId)
+
+        setProgress({
+          percent: statusData.percent ?? Math.min(90, attempts * 4),
+          stage: statusData.stage || 'Analyzing literature',
+          message: statusData.message || 'Processing extracted scientific claims...',
+        })
+
+        if (statusData.status === 'completed' && statusData.result) {
+          setResults(statusData.result)
+          completed = true
+        } else if (statusData.status === 'failed') {
+          throw new Error(statusData.error || 'Gap analysis encountered a processing error')
+        }
+      }
+
+      if (!completed) {
+        // If polling timed out, attempt final fallback
+        const data = await api.analyzeGaps(q, 15)
+        setResults(data)
+      }
     } catch (err: any) {
-      console.error('Gap analysis failed', err)
-      setError(err.message || 'Failed to analyze subject gaps. Please try again.')
+      console.warn('Async gap analysis failed or timed out, falling back to direct sync request...', err)
+      try {
+        const data = await api.analyzeGaps(q, 15)
+        setResults(data)
+      } catch (syncErr: any) {
+        console.error('Gap analysis failed', syncErr)
+        setError(syncErr.message || err.message || 'Failed to analyze subject gaps. Please try again.')
+      }
     } finally {
       setLoading(false)
     }
@@ -161,16 +208,58 @@ export function GapFinder() {
         </div>
       )}
 
-      {/* Loading Skeleton */}
+      {/* Live Asynchronous Progress Bar */}
       {loading && (
-        <div className="py-16 text-center space-y-4">
-          <div className="inline-flex p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400 animate-pulse">
+        <div className="py-12 px-6 max-w-2xl mx-auto rounded-3xl bg-slate-900/80 border border-white/10 backdrop-blur-xl shadow-2xl space-y-6 text-center animate-fade-in">
+          <div className="inline-flex p-4 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400">
             <Activity className="w-8 h-8 animate-spin" />
           </div>
-          <h3 className="text-xl font-bold text-white">Synthesizing Literature & Identifying Gaps...</h3>
-          <p className="text-slate-400 text-sm max-w-md mx-auto">
-            Fetching scholarly preprints, extracting mathematical invariants, and formulating publication angles for <span className="text-indigo-300">"{query}"</span>.
-          </p>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-400 px-1">
+              <span className="flex items-center gap-1.5 text-indigo-400">
+                <Sparkles className="w-3.5 h-3.5 animate-pulse" />
+                {progress.stage}
+              </span>
+              <span className="text-white font-mono text-sm">{progress.percent}%</span>
+            </div>
+
+            {/* Gradient Progress Track */}
+            <div className="w-full h-3 bg-white/5 rounded-full overflow-hidden border border-white/10 p-0.5">
+              <div
+                className="h-full bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500 rounded-full transition-all duration-500 ease-out shadow-lg shadow-indigo-500/50"
+                style={{ width: `${Math.max(5, progress.percent)}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <h3 className="text-lg font-bold text-white tracking-tight">
+              Synthesizing Literature & Identifying Gaps
+            </h3>
+            <p className="text-slate-300 text-sm max-w-lg mx-auto leading-relaxed">
+              {progress.message}
+            </p>
+          </div>
+
+          {/* Stepper Dots */}
+          <div className="grid grid-cols-5 gap-2 pt-2 border-t border-white/5 text-[11px] text-slate-400">
+            <div className={`p-1.5 rounded-lg border ${progress.percent >= 20 ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300 font-semibold' : 'bg-white/5 border-white/5 text-slate-500'}`}>
+              1. Ingest
+            </div>
+            <div className={`p-1.5 rounded-lg border ${progress.percent >= 40 ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300 font-semibold' : 'bg-white/5 border-white/5 text-slate-500'}`}>
+              2. Extract
+            </div>
+            <div className={`p-1.5 rounded-lg border ${progress.percent >= 65 ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300 font-semibold' : 'bg-white/5 border-white/5 text-slate-500'}`}>
+              3. Bottlenecks
+            </div>
+            <div className={`p-1.5 rounded-lg border ${progress.percent >= 85 ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300 font-semibold' : 'bg-white/5 border-white/5 text-slate-500'}`}>
+              4. Hyperbolic
+            </div>
+            <div className={`p-1.5 rounded-lg border ${progress.percent >= 98 ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300 font-semibold' : 'bg-white/5 border-white/5 text-slate-500'}`}>
+              5. Hypotheses
+            </div>
+          </div>
         </div>
       )}
 

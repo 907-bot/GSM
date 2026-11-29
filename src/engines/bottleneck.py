@@ -103,88 +103,120 @@ class BottleneckEngine:
     async def _analyze_with_llm(
         self, papers: List[Dict[str, Any]], field: str
     ) -> List[Dict[str, Any]]:
-        """Use LLM to identify bottleneck patterns from papers."""
+        """Use LLM to identify bottleneck patterns from paper titles and abstracts."""
         if not papers:
             return []
         try:
-            from ..services.llm import llm_service
-            titles = [p.get("payload", {}).get("title", "") for p in papers[:8]]
+            from ..services.llm import llm_service, LLMProviderUnavailableError
+            paper_snippets = []
+            for p in papers[:8]:
+                payload = p.get("payload", {})
+                title = payload.get("title", "")
+                abstract = (payload.get("abstract") or "")[:600]
+                if title:
+                    paper_snippets.append(f"- Title: {title}\n  Abstract: {abstract}")
+            if not paper_snippets:
+                return []
+
             prompt = (
-                f"Analyze these papers in '{field}' and identify key bottlenecks.\n\n"
-                f"Papers:\n" + "\n".join(f"- {t}" for t in titles if t) +
+                f"Analyze these papers in '{field}' and identify genuine scientific bottlenecks reported in the abstracts.\n\n"
+                f"Papers:\n" + "\n".join(paper_snippets) +
                 '\n\nReturn ONLY a valid JSON array, no other text. Example: '
-                '[{"description": "short", "confidence": 0.7, "major_bottleneck": "name", '
-                '"suggested_approaches": ["a"]}]. [] if none.'
+                '[{"description": "specific reported failure mode", "confidence": 0.75, "major_bottleneck": "name", '
+                '"evidence_papers": ["exact title"], "suggested_approaches": ["a"]}]. [] if none.'
             )
             result = await llm_service.generate(
                 prompt,
-                system_prompt="You are a research analyst. Return ONLY valid JSON arrays. Never include explanations.",
-                temperature=0.3,
+                system_prompt="You are a research analyst. Return ONLY valid JSON arrays grounded strictly in the abstracts.",
+                temperature=0.2,
                 max_tokens=2000,
             )
             import re as _re
             import json as _json
             cleaned = result.strip()
-            # Strip markdown code fences
             if cleaned.startswith("```"):
                 cleaned = cleaned.split("\n", 1)[-1]
                 cleaned = cleaned.rsplit("```", 1)[0]
-            # Extract JSON array from anywhere in the response
             match = _re.search(r'\[.*\]', cleaned, _re.DOTALL)
             if not match:
                 raise ValueError("No JSON array found in LLM response")
             parsed = _json.loads(match.group())
             if isinstance(parsed, list):
                 for p in parsed:
-                    p["evidence_papers"] = [pp.get("id") for pp in papers[:5]]
+                    if not p.get("evidence_papers"):
+                        p["evidence_papers"] = [str(pp.get("id")) for pp in papers[:5]]
                     if "suggested_approaches" not in p:
                         p["suggested_approaches"] = ["Further investigation needed"]
                 return parsed
         except Exception as e:
-            logger.warning("LLM bottleneck analysis failed", error=str(e))
+            logger.info("LLM bottleneck analysis skipped/unavailable; using extractive sentence fallback", error=str(e))
         return []
     
     async def _identify_bottleneck_patterns(
         self, papers: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
-        """Identify bottleneck patterns from papers using keyword matching."""
+        """Extract genuine limitation/bottleneck sentences directly from paper abstracts."""
+        if not papers:
+            return []
+
+        import re as _re
         patterns = []
         
         bottleneck_keywords = {
-            "challenge": 0.7,
-            "limitation": 0.8,
-            "barrier": 0.85,
-            "obstacle": 0.85,
-            "difficulty": 0.7,
-            "problem": 0.6,
-            "issue": 0.5,
-            "gap": 0.75,
-            "missing": 0.7,
-            "lack": 0.7,
-            "insufficient": 0.75,
-            "inadequate": 0.75,
-            "needs improvement": 0.8,
-            "requires": 0.6,
+            "bottleneck": 0.85,
+            "limitation": 0.82,
+            "barrier": 0.80,
+            "obstacle": 0.80,
+            "fails to": 0.78,
+            "suffers from": 0.78,
+            "degradation": 0.76,
+            "constrained by": 0.75,
+            "trade-off": 0.74,
+            "challenge": 0.72,
+            "insufficient": 0.72,
+            "inadequate": 0.72,
+            "difficulty": 0.68,
+            "prohibitive": 0.76,
+            "gap": 0.70,
+            "lack of": 0.70,
+            "unstable": 0.75,
+            "barren plateau": 0.84,
+            "decoherence": 0.84,
+            "catastrophic forgetting": 0.84,
+            "hallucination": 0.82,
         }
-        
+        overcome_markers = ("we overcome", "to overcome this", "which eliminates", "we solve", "mitigates this")
+
         for paper in papers:
             payload = paper.get("payload", {})
-            abstract = payload.get("abstract", "").lower()
-            title = payload.get("title", "").lower()
-            
-            combined_text = f"{title} {abstract}"
-            
-            for keyword, confidence in bottleneck_keywords.items():
-                if keyword in combined_text:
+            abstract = (payload.get("abstract") or "").strip()
+            title = (payload.get("title") or "Untitled Paper").strip()
+            if not abstract:
+                continue
+
+            sentences = [s.strip() for s in _re.split(r'(?<=[.!?])\s+', abstract) if len(s.strip()) > 20]
+            for sent in sentences:
+                sl = sent.lower()
+                # Do not report pure solution claims as residual bottlenecks
+                if any(om in sl for om in overcome_markers) and not any(k in sl for k in ("however", "remains", "still")):
+                    continue
+
+                matched_kw = None
+                best_conf = 0.0
+                for keyword, conf in bottleneck_keywords.items():
+                    if keyword in sl and conf > best_conf:
+                        matched_kw = keyword
+                        best_conf = conf
+
+                if matched_kw:
                     patterns.append({
-                        "description": f"Paper mentions '{keyword}' in context",
-                        "major_bottleneck": self._extract_bottleneck_context(
-                            combined_text, keyword
-                        ),
-                        "confidence": confidence,
-                        "evidence_papers": [paper.get("id")],
-                        "suggested_approaches": self._suggest_approaches(keyword),
+                        "description": f"[Extractive — '{title[:65]}'] {sent}",
+                        "major_bottleneck": sent[:90] + ("..." if len(sent) > 90 else ""),
+                        "confidence": round(best_conf, 2),
+                        "evidence_papers": [str(paper.get("id") or title)],
+                        "suggested_approaches": self._suggest_approaches(matched_kw),
                     })
+                    break  # Top bottleneck sentence per paper
         
         return self._deduplicate_patterns(patterns)
     

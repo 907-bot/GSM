@@ -202,3 +202,16 @@ def process_paper(self, paper_data: dict):
     if paper:
         return {"status": "success", "paper_id": str(paper.id)}
     return {"status": "failed"}
+
+
+@celery_app.task(bind=True, name="src.workers.tasks.analyze_subject_gaps")
+@emit_task_progress("analyze_subject_gaps")
+def analyze_subject_gaps(self, subject: str, max_papers: int = 15, task_id: str = None):
+    """Asynchronously execute deep gap analysis on a scientific subject."""
+    from ..engines.gap_analyzer import GapAnalyzerEngine
+    tid = task_id or getattr(self.request, "id", str(uuid.uuid4()))
+    logger.info("Executing async gap analysis in Celery", subject=subject, task_id=tid)
+    engine = GapAnalyzerEngine()
+    result = asyncio.run(engine.analyze_subject(subject=subject, max_papers=max_papers, task_id=tid))
+    logger.info("Async gap analysis completed in Celery", subject=subject, task_id=tid)
+    return result

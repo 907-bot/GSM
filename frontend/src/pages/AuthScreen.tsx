@@ -149,7 +149,6 @@ export function AuthScreen() {
                   className="w-full bg-slate-900/40 border border-white/10 rounded-lg py-2.5 pl-10 pr-4 text-white text-sm focus:outline-none focus:border-blue-500 transition-all duration-200 appearance-none cursor-pointer"
                 >
                   <option value="researcher" className="bg-[#090d16] text-white">Researcher (Default)</option>
-                  <option value="admin" className="bg-[#090d16] text-white">Administrator</option>
                   <option value="viewer" className="bg-[#090d16] text-white">Viewer</option>
                 </select>
                 <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400 text-xs">▼</div>
@@ -171,30 +170,6 @@ export function AuthScreen() {
               </>
             )}
           </button>
-
-          {/* Quick Demo Access Button */}
-          <div className="pt-2">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={async () => {
-                setValidationError(null)
-                try {
-                  await login('researcher@gsm-os.org', 'researcher123')
-                } catch {
-                  try {
-                    await register('Dr. Alex Mercer', 'researcher@gsm-os.org', 'researcher123', 'researcher')
-                  } catch (e: any) {
-                    setValidationError(e.message || 'Quick access failed')
-                  }
-                }
-              }}
-              className="w-full py-2.5 rounded-lg bg-white/5 hover:bg-white/10 border border-indigo-500/30 text-indigo-300 hover:text-white font-medium text-xs transition-all duration-200 flex items-center justify-center gap-2 shadow-inner"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-indigo-400 animate-pulse" />
-              <span>Quick Explore (1-Click Demo Researcher Access)</span>
-            </button>
-          </div>
         </form>
 
         {/* Info footer */}

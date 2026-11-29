@@ -1,6 +1,7 @@
 import json
 import asyncio
 import re
+from contextlib import asynccontextmanager
 from uuid import UUID
 from fastapi import FastAPI, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request, Depends, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,7 +37,7 @@ from ..engines.gap_analyzer import gap_analyzer
 from ..engines.paper_publisher import paper_publisher
 from ..memory import EpisodicMemory, SemanticMemory
 from ..memory.graph_schema import graph_schema
-from ..services import embedding_service, llm_service
+from ..services import embedding_service, llm_service, LLMProviderUnavailableError
 from ..bus import event_bus
 from ..events import Event, EventType
 from ..auth.service import auth_service
@@ -52,17 +53,15 @@ from .ws import ws_manager
 
 logger = structlog.get_logger()
 
-app = FastAPI(
-    title=settings.APP_NAME,
-    version=settings.APP_VERSION,
-    description="Global Scientific Memory OS - Continuous Scientific Discovery Platform",
-)
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Unified startup & shutdown lifespan with security enforcement."""
+    # Enforce JWT secret validation in production before opening traffic
+    settings.validate_security()
 
-@app.on_event("startup")
-async def startup():
-    """Initialize everything — database, event bus, WebSocket."""
     await db.connect()
+    app.state.start_time = datetime.now()
     logger.info("Database connected", backend=type(db).__name__)
 
     await event_bus.start()
@@ -77,37 +76,34 @@ async def startup():
     await event_bus.subscribe("pipeline", forward_to_ws)
     logger.info("Event bus wired to WebSocket manager")
 
-    # Seed default researcher user if database is empty
     try:
-        users = await db.list_users()
-        if not users:
-            await auth_service.register(UserCreate(
-                email="researcher@gsm-os.org",
-                password="researcher123",
-                name="Dr. Alex Mercer (Lead Researcher)",
-                role="researcher",
-            ))
-            logger.info("Auto-seeded default researcher user: researcher@gsm-os.org")
+        async def queue_handler(event: Event) -> bool:
+            await event_bus._dispatch_local(event)
+            return True
+        asyncio.create_task(event_queue.start_consumer(queue_handler, concurrency=3))
     except Exception as e:
-        logger.warning("Default user seeding skipped or failed", error=str(e))
+        logger.warning("Event queue consumer not started (non-fatal)", error=str(e))
 
-    # Seed initial papers if paper database is empty
     try:
-        paper_count = await db.count_papers()
-        if paper_count == 0:
-            await gap_analyzer.analyze_subject("Quantum Computing & Machine Learning", max_papers=6)
-            logger.info("Auto-seeded foundational research papers in knowledge base")
+        await graph_schema.initialize()
+        logger.info("Graph schema initialized on startup")
     except Exception as e:
-        logger.warning("Initial paper seeding skipped or failed", error=str(e))
+        logger.warning("Graph schema init failed on startup (non-fatal)", error=str(e))
 
+    yield
 
-@app.on_event("shutdown")
-async def shutdown():
-    """Graceful shutdown — drain connections, stop workers."""
     logger.info("Shutting down gracefully...")
     await event_bus.stop()
     await db.close()
     logger.info("Database connection closed")
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version=settings.APP_VERSION,
+    description="Global Scientific Memory OS - Continuous Scientific Discovery Platform",
+    lifespan=lifespan,
+)
 
 
 # Middleware (order matters: first added = outermost)
@@ -375,26 +371,38 @@ async def health():
 
 @app.get("/health/readiness")
 async def readiness():
-    """Readiness probe — checks if all backends are reachable."""
-    checks = {"api": "up"}
+    """Readiness probe — verifies real connectivity to database, Qdrant, and Neo4j."""
+    checks: Dict[str, str] = {"api": "up"}
 
     try:
-        await episodic_memory.count_papers()
+        if hasattr(db, "ping"):
+            await db.ping()
+        else:
+            await db.count_papers()
+        checks["database"] = "up"
+    except Exception as e:
+        checks["database"] = f"down: {type(e).__name__}"
+
+    try:
+        await episodic_memory.ping()
         checks["qdrant"] = "up"
-    except Exception:
-        checks["qdrant"] = "down"
+    except Exception as e:
+        checks["qdrant"] = f"down: {type(e).__name__}"
 
     try:
-        await semantic_memory.get_statistics()
+        await semantic_memory.ping()
         checks["neo4j"] = "up"
-    except Exception:
-        checks["neo4j"] = "down"
+    except Exception as e:
+        checks["neo4j"] = f"down: {type(e).__name__}"
 
     all_up = all(v == "up" for v in checks.values())
-    return {
-        "status": "ready" if all_up else "degraded",
+    payload = {
+        "status": "ready" if all_up else "not_ready",
         "checks": checks,
     }
+    if not all_up:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 @app.get("/health/liveness")
@@ -416,33 +424,21 @@ async def metrics(user: Optional[Dict[str, Any]] = Depends(optional_user)):
     }
 
 
-@app.on_event("startup")
-async def _startup():
-    """Initialize database, start event queue."""
-    # Initialize persistent storage
-    await db.connect()
-    app.state.start_time = datetime.now()
-
-    logger.info("Database initialized", path="data/gsm_os.db")
-
-    # Start event queue consumer (best-effort, tolerates Redis being down)
-    try:
-        async def queue_handler(event: Event) -> bool:
-            await event_bus._dispatch_local(event)
-            return True
-        asyncio.create_task(event_queue.start_consumer(queue_handler, concurrency=3))
-    except Exception as e:
-        logger.warning("Event queue consumer not started (non-fatal)", error=str(e))
-
-
 # ── Authentication ────────────────────────────────────────────────────
 
 
 @app.post("/auth/register")
 async def register_user(data: UserCreate):
-    """Register a new user account."""
+    """Register a new user account (public sign-up cannot self-assign admin role)."""
     try:
-        user = await auth_service.register(data)
+        safe_role = UserRole.VIEWER if data.role == UserRole.ADMIN else data.role
+        safe_data = UserCreate(
+            email=data.email,
+            password=data.password,
+            name=data.name,
+            role=safe_role,
+        )
+        user = await auth_service.register(safe_data)
         tokens = await auth_service.create_tokens(user)
         await audit_service.log(
             action="user.register",
@@ -965,31 +961,50 @@ async def list_backups(
 
 
 @app.post("/search/papers")
-async def search_papers(request: SearchRequest):
-    """Search for papers across research sources."""
+async def search_papers(
+    request: SearchRequest,
+    user: Dict[str, Any] = Depends(require_auth),
+):
+    """Search for papers concurrently across research sources with bounded timeout."""
     agents = get_all_agents()
-    all_papers = []
-    
-    for agent in agents:
-        try:
-            papers = await agent.search_papers(
+    all_papers: List[Dict[str, Any]] = []
+    source_errors: List[Dict[str, str]] = []
+    per_agent_limit = max(1, request.limit // max(1, len(agents)))
+
+    async def _search_agent(agent):
+        return await asyncio.wait_for(
+            agent.search_papers(
                 request.query,
                 sources=request.sources,
-                limit=request.limit // len(agents),
-            )
-            all_papers.extend(papers)
-        except Exception as e:
-            logger.error("Search failed", agent=agent.domain, error=str(e))
-    
+                limit=per_agent_limit,
+            ),
+            timeout=15.0,
+        )
+
+    results = await asyncio.gather(
+        *[_search_agent(agent) for agent in agents],
+        return_exceptions=True,
+    )
+    for agent, res in zip(agents, results):
+        if isinstance(res, Exception):
+            logger.error("Search failed", agent=agent.domain, error=str(res))
+            source_errors.append({"domain": agent.domain, "error": str(res)})
+        elif isinstance(res, list):
+            all_papers.extend(res)
+
     return {
         "query": request.query,
         "papers": all_papers[:request.limit],
         "total": len(all_papers),
+        "source_errors": source_errors,
     }
 
 
 @app.post("/search/similar")
-async def search_similar(request: SimilaritySearchRequest):
+async def search_similar(
+    request: SimilaritySearchRequest,
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """Search for similar items in episodic memory."""
     embedding = await embedding_service.embed_text(request.query)
     results = await episodic_memory.search_similar(
@@ -1065,7 +1080,10 @@ async def run_dream(
 
 
 @app.post("/contradictions/detect")
-async def detect_contradictions(findings: List[Finding]):
+async def detect_contradictions(
+    findings: List[Finding],
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """Detect contradictions between findings."""
     contradictions = await contradiction_engine.detect_contradictions(findings)
     return {
@@ -1083,7 +1101,7 @@ async def get_contradiction_summary():
 @app.post("/bottlenecks/detect")
 async def detect_bottlenecks(
     request: BottleneckRequest,
-    user: Optional[Dict[str, Any]] = Depends(optional_user),
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     """Detect bottlenecks in a scientific field."""
     bottlenecks = await bottleneck_engine.detect_bottlenecks(
@@ -1111,24 +1129,29 @@ async def get_bottleneck_summary(field: str):
 @app.post("/hypotheses/generate")
 async def generate_hypotheses(
     request: HypothesisRequest,
-    user: Optional[Dict[str, Any]] = Depends(optional_user),
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     """Generate scientific hypotheses with full evidence citations."""
     hypotheses = await hypothesis_generator.generate_hypotheses(
         request.context,
         request.num_hypotheses,
     )
-    # Store in memory for evidence lookup
     for h in hypotheses:
         _hypothesis_store[str(h.id)] = h
     await audit_service.log(
         action="hypotheses.generate",
         actor=_actor_from_user(user),
     )
-    return {
+    payload: Dict[str, Any] = {
         "hypotheses": [h.model_dump() for h in hypotheses],
         "total": len(hypotheses),
     }
+    if not hypotheses:
+        payload["message"] = (
+            "No indexed papers or findings available in memory. "
+            "Ingest literature before generating hypotheses."
+        )
+    return payload
 
 
 @app.get("/hypotheses/{hypothesis_id}/evidence")
@@ -1198,7 +1221,10 @@ async def create_experiment_recommendation(
 
 
 @app.post("/graph/discover/path")
-async def discover_path(request: GraphPathRequest):
+async def discover_path(
+    request: GraphPathRequest,
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """Discover hidden paths between concepts."""
     paths = await graph_engine.discover_hidden_paths(
         request.source,
@@ -1483,7 +1509,10 @@ async def get_paper(paper_id: str):
 
 
 @app.get("/papers/{paper_id}/summarize")
-async def summarize_paper(paper_id: str):
+async def summarize_paper(
+    paper_id: str,
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """SSE-stream a summary of the paper as the user reads."""
     paper = await episodic_memory.get_paper(paper_id)
     if not paper:
@@ -1503,17 +1532,23 @@ async def summarize_paper(paper_id: str):
                 "content": f"Title: {title}\n\nAbstract: {abstract}\n\nProvide a concise summary.",
             },
         ]
-        async for token in llm_service.chat_stream(
-            messages, temperature=0.3, max_tokens=400
-        ):
-            yield f"data: {json.dumps({'token': token})}\n\n"
+        try:
+            async for token in llm_service.chat_stream(
+                messages, temperature=0.3, max_tokens=400
+            ):
+                yield f"data: {json.dumps({'token': token})}\n\n"
+        except LLMProviderUnavailableError as e:
+            yield f"data: {json.dumps({'error': str(e), 'status': 503})}\n\n"
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(stream_summary(), media_type="text/event-stream")
 
 
 @app.get("/papers/{paper_id}/keyterms")
-async def extract_keyterms(paper_id: str):
+async def extract_keyterms(
+    paper_id: str,
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """Extract key scientific terms with definitions from a paper."""
     paper = await episodic_memory.get_paper(paper_id)
     if not paper:
@@ -1528,12 +1563,15 @@ async def extract_keyterms(paper_id: str):
         f"Title: {title}\n\nAbstract: {abstract}\n\n"
         "Respond with a JSON array of objects with keys: 'term', 'definition'."
     )
+    result = ""
     try:
         result = await llm_service.generate(prompt, temperature=0.2, max_tokens=800)
         import json as _json
         terms = _json.loads(result)
         if isinstance(terms, list):
             return {"paper_id": paper_id, "terms": terms}
+    except LLMProviderUnavailableError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         logger.warning("Failed to parse keyterms JSON, returning raw", error=str(e))
         return {"paper_id": paper_id, "terms": [], "raw": result}
@@ -1586,7 +1624,7 @@ async def find_relationships(paper_id: str):
 @app.post("/papers/fetch")
 async def fetch_papers(
     request: FetchPapersRequest,
-    user: Optional[Dict[str, Any]] = Depends(optional_user),
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     """Fetch latest papers from public scholarly sources with a short response cache."""
     query = (request.query or "").strip()
@@ -1618,12 +1656,21 @@ async def fetch_papers(
         ]
 
     all_papers: List[Dict[str, Any]] = []
-    results = await asyncio.gather(*source_tasks, return_exceptions=True)
-    for result in results:
-        if isinstance(result, Exception):
-            logger.warning("Paper source failed", error=str(result))
-            continue
-        all_papers.extend(result)
+    source_errors: List[str] = []
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*source_tasks, return_exceptions=True),
+            timeout=15.0,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.warning("Paper source failed", error=str(result))
+                source_errors.append(str(result))
+                continue
+            all_papers.extend(result)
+    except asyncio.TimeoutError:
+        logger.warning("External paper fetch timed out after 15s", query=query)
+        source_errors.append("External source fetch timed out after 15s")
 
     all_papers = _dedupe_papers(all_papers)[:request.max_results]
 
@@ -1637,6 +1684,7 @@ async def fetch_papers(
         "papers": all_papers,
         "total": len(all_papers),
         "source": "huggingface,arxiv,pubmed,openalex",
+        "source_errors": source_errors,
         "cached": False,
         "cache_ttl_seconds": 300,
     })
@@ -1680,10 +1728,13 @@ class GenerateRequest(BaseModel):
 
 
 @app.post("/llm/generate")
-async def generate_text(request: GenerateRequest):
-    """Generate text using the configured free LLM provider."""
+async def generate_text(
+    request: GenerateRequest,
+    user: Dict[str, Any] = Depends(require_auth),
+):
+    """Generate text using an authenticated, actually reachable LLM provider."""
     try:
-        result = await llm_service.generate(
+        meta = await llm_service.generate_with_metadata(
             prompt=request.prompt,
             system_prompt=request.system_prompt,
             model=request.model,
@@ -1691,10 +1742,13 @@ async def generate_text(request: GenerateRequest):
             max_tokens=request.max_tokens,
         )
         return {
-            "provider": settings.DEFAULT_LLM_PROVIDER,
-            "model": request.model or settings.DEFAULT_LLM_MODEL,
-            "result": result,
+            "provider": meta["provider"],
+            "model": meta["model"],
+            "mode": meta["mode"],
+            "result": meta["content"],
         }
+    except LLMProviderUnavailableError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=503, detail=str(e))
 
@@ -1751,11 +1805,14 @@ async def rate_limit_middleware(request: Request, call_next):
 
 
 class NoveltyScoreRequest(BaseModel):
-    concepts: List[str] = Field(..., min_items=1, max_items=10)
+    concepts: List[str] = Field(..., min_length=1, max_length=10)
 
 
 @app.post("/novelty/score")
-async def score_novelty(request: NoveltyScoreRequest):
+async def score_novelty(
+    request: NoveltyScoreRequest,
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """Score how novel a concept combination is (0=well-studied, 1=unexplored)."""
     return await novelty_engine.score_novelty(request.concepts)
 
@@ -2019,7 +2076,10 @@ class ChatRequest(BaseModel):
 
 
 @app.post("/llm/chat/stream")
-async def chat_stream_endpoint(request: ChatRequest):
+async def chat_stream_endpoint(
+    request: ChatRequest,
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """
     Stream an AI response grounded in the knowledge graph.
     Automatically retrieves relevant papers from Qdrant to augment the prompt.
@@ -2058,10 +2118,15 @@ async def chat_stream_endpoint(request: ChatRequest):
     messages = [{"role": "system", "content": system_prompt}] + request.messages
 
     async def generate():
-        async for token in llm_service.chat_stream(messages, temperature=0.5, max_tokens=1000):
-            yield f"data: {json.dumps({'token': token})}\n\n"
-        if context_papers:
-            yield f"data: {json.dumps({'citations': context_papers})}\n\n"
+        try:
+            async for token in llm_service.chat_stream(messages, temperature=0.5, max_tokens=1000):
+                yield f"data: {json.dumps({'token': token})}\n\n"
+            if context_papers:
+                yield f"data: {json.dumps({'citations': context_papers})}\n\n"
+        except LLMProviderUnavailableError as e:
+            yield f"data: {json.dumps({'error': str(e), 'status': 503})}\n\n"
+        except Exception as e:
+            yield f"data: {json.dumps({'error': str(e), 'status': 500})}\n\n"
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(generate(), media_type="text/event-stream")
@@ -2137,7 +2202,7 @@ class RoadmapRequest(BaseModel):
 @app.post("/roadmap/generate")
 async def generate_research_roadmap(
     request: RoadmapRequest,
-    user: Optional[Dict[str, Any]] = Depends(optional_user),
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     """Generate a structured research roadmap for a topic with gap analysis."""
     # Get relevant papers and gaps from the knowledge graph
@@ -2218,7 +2283,11 @@ async def generate_research_roadmap(
 
 
 @app.get("/papers/compare")
-async def compare_papers(paper_id_a: str, paper_id_b: str):
+async def compare_papers(
+    paper_id_a: str,
+    paper_id_b: str,
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """Compare two papers: shared authors, concepts, similarity score, and contradictions."""
     paper_a = await episodic_memory.get_paper(paper_id_a)
     paper_b = await episodic_memory.get_paper(paper_id_b)
@@ -2333,38 +2402,187 @@ async def search_extended_sources(
     }
 
 
-# ── Graph Schema Startup ──────────────────────────────────────────────
-
-@app.on_event("startup")
-async def _initialize_graph_schema():
-    """Initialize rich Neo4j schema on startup (idempotent)."""
-    try:
-        await graph_schema.initialize()
-        logger.info("Graph schema initialized on startup")
-    except Exception as e:
-        logger.warning("Graph schema init failed on startup (non-fatal)", error=str(e))
-
-
 # ── Subject Gap Discovery & Research Paper Publishing Endpoints ─────────
 
 
 class GapAnalysisRequest(BaseModel):
     subject: str
     max_papers: int = 15
+    async_mode: bool = False
+
+
+# In-memory async task tracking for live progress bars
+_gap_task_registry: Dict[str, Dict[str, Any]] = {}
+
+
+async def _execute_async_gap_analysis(task_id: str, subject: str, max_papers: int):
+    """Background runner for gap analysis with stage updates and event bus publishing."""
+    try:
+        _gap_task_registry[task_id]["status"] = "processing"
+        _gap_task_registry[task_id]["percent"] = 5
+        _gap_task_registry[task_id]["stage"] = "Initializing"
+        _gap_task_registry[task_id]["message"] = f"Initiating literature search for '{subject}'"
+
+        async def _on_progress(percent: int, stage: str, message: str):
+            if task_id in _gap_task_registry:
+                _gap_task_registry[task_id]["percent"] = percent
+                _gap_task_registry[task_id]["stage"] = stage
+                _gap_task_registry[task_id]["message"] = message
+                _gap_task_registry[task_id]["updated_at"] = datetime.now().isoformat()
+
+        results = await gap_analyzer.analyze_subject(
+            subject=subject,
+            max_papers=max_papers,
+            task_id=task_id,
+            progress_callback=_on_progress,
+        )
+
+        _gap_task_registry[task_id]["status"] = "completed"
+        _gap_task_registry[task_id]["percent"] = 100
+        _gap_task_registry[task_id]["stage"] = "Completed"
+        _gap_task_registry[task_id]["message"] = f"Successfully analyzed {len(results.get('papers', []))} papers"
+        _gap_task_registry[task_id]["result"] = results
+        _gap_task_registry[task_id]["completed_at"] = datetime.now().isoformat()
+    except Exception as e:
+        logger.error("Async gap analysis failed", error=str(e), task_id=task_id, subject=subject)
+        if task_id in _gap_task_registry:
+            _gap_task_registry[task_id]["status"] = "failed"
+            _gap_task_registry[task_id]["error"] = str(e)
+            _gap_task_registry[task_id]["stage"] = "Failed"
+            _gap_task_registry[task_id]["message"] = f"Analysis failed: {str(e)}"
+            _gap_task_registry[task_id]["completed_at"] = datetime.now().isoformat()
+
+
+@app.post("/gaps/analyze/async")
+async def start_async_gap_analysis(
+    request: GapAnalysisRequest,
+    user: Dict[str, Any] = Depends(require_auth),
+):
+    """
+    Dispatch a long-running gap analysis asynchronously.
+    Returns immediately with a task_id to allow the UI to stream progress.
+    """
+    subject = request.subject.strip()
+    if not subject:
+        raise HTTPException(status_code=400, detail="Subject cannot be empty")
+
+    task_id = str(uuid.uuid4())
+    _gap_task_registry[task_id] = {
+        "task_id": task_id,
+        "subject": subject,
+        "max_papers": request.max_papers,
+        "status": "queued",
+        "percent": 0,
+        "stage": "Queued",
+        "message": f"Queued analysis for '{subject}'",
+        "result": None,
+        "error": None,
+        "created_at": datetime.now().isoformat(),
+        "updated_at": datetime.now().isoformat(),
+    }
+
+    # 1. Attempt dispatch to Celery ONLY if broker and at least one worker are active
+    celery_dispatched = False
+    try:
+        from ..workers.celery_app import celery_app
+        from ..workers.tasks import analyze_subject_gaps
+        active_workers = await asyncio.wait_for(
+            asyncio.to_thread(lambda: celery_app.control.ping(timeout=0.3)),
+            timeout=0.6,
+        )
+        if active_workers:
+            analyze_subject_gaps.apply_async(
+                kwargs={"subject": subject, "max_papers": request.max_papers, "task_id": task_id},
+                task_id=task_id,
+                retry=False,
+            )
+            celery_dispatched = True
+            logger.info("Dispatched gap analysis to Celery worker", task_id=task_id, workers=len(active_workers))
+    except Exception as c_err:
+        logger.info("Celery worker unavailable, using async event loop runner", error=str(c_err))
+
+    # 2. If Celery was not used, run via native async task
+    if not celery_dispatched:
+        asyncio.create_task(_execute_async_gap_analysis(task_id, subject, request.max_papers))
+
+    await audit_service.log(
+        action="gaps.analyze.async",
+        actor=_actor_from_user(user),
+        detail={"subject": subject, "task_id": task_id},
+    )
+
+    return {
+        "task_id": task_id,
+        "subject": subject,
+        "status": "queued",
+        "message": "Gap analysis dispatched. Track progress via /gaps/analyze/status/{task_id} or WebSocket.",
+    }
+
+
+@app.get("/gaps/analyze/status/{task_id}")
+async def get_gap_analysis_status(
+    task_id: str,
+    user: Dict[str, Any] = Depends(require_auth),
+):
+    """Query live progress or final result of a background gap analysis task."""
+    # Check in-memory task registry first
+    task = _gap_task_registry.get(task_id)
+    if task:
+        return task
+
+    # Check Celery result backend if registered
+    try:
+        from ..workers.celery_app import celery_app
+        async_res = celery_app.AsyncResult(task_id)
+        if async_res:
+            state = async_res.state
+            if state == "SUCCESS":
+                return {
+                    "task_id": task_id,
+                    "status": "completed",
+                    "percent": 100,
+                    "stage": "Completed",
+                    "message": "Analysis finished",
+                    "result": async_res.result,
+                }
+            elif state == "FAILURE":
+                return {
+                    "task_id": task_id,
+                    "status": "failed",
+                    "percent": 0,
+                    "stage": "Failed",
+                    "error": str(async_res.result),
+                }
+            elif state in ("PENDING", "STARTED"):
+                return {
+                    "task_id": task_id,
+                    "status": "processing",
+                    "percent": 50,
+                    "stage": "Processing in Celery",
+                    "message": "Task is executing in background worker",
+                }
+    except Exception as e:
+        logger.debug("Celery task status lookup failed", task_id=task_id, error=str(e))
+
+    raise HTTPException(status_code=404, detail="Task not found or expired")
 
 
 @app.post("/gaps/analyze")
 async def analyze_subject_gaps(
     request: GapAnalysisRequest,
-    user: Optional[Dict[str, Any]] = Depends(optional_user),
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     """
     Uncover scientific bottlenecks, contradictions, missing links,
     and testable hypotheses in any subject the user specifies.
+    Supports both synchronous execution and async delegation.
     """
     subject = request.subject.strip()
     if not subject:
         raise HTTPException(status_code=400, detail="Subject cannot be empty")
+
+    if request.async_mode:
+        return await start_async_gap_analysis(request, user)
 
     results = await gap_analyzer.analyze_subject(subject, max_papers=request.max_papers)
 
@@ -2389,7 +2607,7 @@ class PublishGenerateRequest(BaseModel):
 @app.post("/papers/publish/generate")
 async def publish_generate_paper(
     request: PublishGenerateRequest,
-    user: Optional[Dict[str, Any]] = Depends(optional_user),
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     """
     Generate a full publication-grade research paper including
@@ -2398,15 +2616,18 @@ async def publish_generate_paper(
     if not request.topic.strip():
         raise HTTPException(status_code=400, detail="Topic cannot be empty")
 
-    paper = await paper_publisher.generate_full_paper(
-        topic=request.topic,
-        gap=request.gap,
-        venue=request.venue,
-        authors=request.authors,
-        paper_type=request.paper_type,
-        custom_notes=request.custom_notes,
-        keywords=request.keywords,
-    )
+    try:
+        paper = await paper_publisher.generate_full_paper(
+            topic=request.topic,
+            gap=request.gap,
+            venue=request.venue,
+            authors=request.authors,
+            paper_type=request.paper_type,
+            custom_notes=request.custom_notes,
+            keywords=request.keywords,
+        )
+    except LLMProviderUnavailableError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
     await audit_service.log(
         action="papers.publish.generate",
@@ -2426,15 +2647,18 @@ class SectionRegenerateRequest(BaseModel):
 @app.post("/papers/publish/section")
 async def publish_regenerate_section(
     request: SectionRegenerateRequest,
-    user: Optional[Dict[str, Any]] = Depends(optional_user),
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     """Regenerate or polish a specific academic section with custom user instructions."""
-    updated = await paper_publisher.regenerate_section(
-        request.section_name,
-        request.topic,
-        request.current_content,
-        request.prompt,
-    )
+    try:
+        updated = await paper_publisher.regenerate_section(
+            request.section_name,
+            request.topic,
+            request.current_content,
+            request.prompt,
+        )
+    except LLMProviderUnavailableError as e:
+        raise HTTPException(status_code=503, detail=str(e))
     return {"section_name": request.section_name, "content": updated}
 
 
@@ -2448,15 +2672,18 @@ class PublishReviewRequest(BaseModel):
 @app.post("/papers/publish/review")
 async def publish_review_paper(
     request: PublishReviewRequest,
-    user: Optional[Dict[str, Any]] = Depends(optional_user),
+    user: Dict[str, Any] = Depends(require_auth),
 ):
     """Simulate venue-calibrated peer review (NeurIPS, Nature, IEEE TPAMI, etc.)."""
-    return await paper_publisher.simulate_venue_review(
-        title=request.title,
-        abstract=request.abstract,
-        sections=request.sections,
-        venue=request.venue,
-    )
+    try:
+        return await paper_publisher.simulate_venue_review(
+            title=request.title,
+            abstract=request.abstract,
+            sections=request.sections,
+            venue=request.venue,
+        )
+    except LLMProviderUnavailableError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 class ExportPaperRequest(BaseModel):
@@ -2466,7 +2693,10 @@ class ExportPaperRequest(BaseModel):
 
 
 @app.post("/papers/publish/export")
-async def publish_export_paper(request: ExportPaperRequest):
+async def publish_export_paper(
+    request: ExportPaperRequest,
+    user: Dict[str, Any] = Depends(require_auth),
+):
     """Export the paper to downloadable LaTeX, BibTeX, or Markdown."""
     media_type = "text/plain"
     ext = "txt"
@@ -2494,7 +2724,7 @@ async def publish_export_paper(request: ExportPaperRequest):
 
 @app.get("/benchmarks/run")
 @app.post("/benchmarks/run")
-async def run_all_benchmarks():
+async def run_all_benchmarks(user: Dict[str, Any] = Depends(require_auth)):
     """Execute complete empirical evaluation suite across SciFact, Link Prediction, and Swanson Backtest."""
     from ..benchmarks.runner import benchmark_runner
     return await benchmark_runner.run_all()
@@ -2502,7 +2732,7 @@ async def run_all_benchmarks():
 
 @app.get("/benchmarks/scifact")
 @app.post("/benchmarks/scifact")
-async def run_scifact_benchmark():
+async def run_scifact_benchmark(user: Dict[str, Any] = Depends(require_auth)):
     """Run SciFact scientific claim verification and contradiction benchmark."""
     from ..benchmarks.scifact_eval import scifact_benchmark
     return await scifact_benchmark.run_evaluation()
@@ -2510,7 +2740,7 @@ async def run_scifact_benchmark():
 
 @app.get("/benchmarks/link-prediction")
 @app.post("/benchmarks/link-prediction")
-async def run_link_prediction_benchmark():
+async def run_link_prediction_benchmark(user: Dict[str, Any] = Depends(require_auth)):
     """Run Knowledge Graph link prediction benchmark."""
     from ..benchmarks.link_prediction_eval import link_prediction_benchmark
     return await link_prediction_benchmark.run_evaluation()
@@ -2518,8 +2748,19 @@ async def run_link_prediction_benchmark():
 
 @app.get("/benchmarks/backtest")
 @app.post("/benchmarks/backtest")
-async def run_historical_backtest():
+async def run_historical_backtest(user: Dict[str, Any] = Depends(require_auth)):
     """Run Swanson's Undiscovered Public Knowledge historical discovery backtest."""
     from ..benchmarks.backtesting import historical_backtest
     return await historical_backtest.run_backtest()
+
+
+@app.get("/benchmarks/bottlenecks")
+@app.post("/benchmarks/bottlenecks")
+async def run_bottleneck_benchmark(
+    require_live_llm: bool = False,
+    user: Dict[str, Any] = Depends(require_auth),
+):
+    """Run 24-paper labelled BottleneckEngine benchmark (reports live_llm vs extractive_fallback)."""
+    from ..benchmarks.bottleneck_eval import bottleneck_benchmark
+    return await bottleneck_benchmark.run_evaluation(require_live_llm=require_live_llm)
 

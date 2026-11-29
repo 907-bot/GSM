@@ -34,6 +34,15 @@ class EpisodicMemory:
         )
         self.collection = settings.QDRANT_COLLECTION
 
+    async def ping(self) -> bool:
+        """Verify live Qdrant connectivity (raises on connection failure)."""
+        import asyncio
+        import inspect
+        res = self.client.get_collections()
+        if inspect.isawaitable(res):
+            await asyncio.wait_for(res, timeout=2.0)
+        return True
+
     async def ensure_collection(self) -> None:
         try:
             collections = await self.client.get_collections()

@@ -49,10 +49,14 @@ OPENROUTER_FREE_MODELS = [
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
 
+class LLMProviderUnavailableError(RuntimeError):
+    """Raised when no configured live LLM provider can fulfill a request."""
+
+
 class LLMService:
     """
     Unified LLM client that routes to free-tier providers.
-    Provider order: groq → ollama → huggingface
+    Provider order: configured provider → Ollama (local) → fail loud unless ALLOW_DEMO_MODE=true.
     """
 
     def __init__(self):
@@ -60,6 +64,9 @@ class LLMService:
         self.model = settings.DEFAULT_LLM_MODEL
         self._groq_client = None
         self._ollama_client = None
+        self.last_provider: str = settings.DEFAULT_LLM_PROVIDER
+        self.last_model: str = settings.DEFAULT_LLM_MODEL
+        self.last_mode: str = "live"
 
     # ------------------------------------------------------------------
     # Internal client initialisation (lazy)
@@ -75,7 +82,7 @@ class LLMService:
                         "GROQ_API_KEY is not set. "
                         "Get a free key at https://console.groq.com/keys"
                     )
-                self._groq_client = Groq(api_key=settings.GROQ_API_KEY)
+                self._groq_client = Groq(api_key=settings.GROQ_API_KEY, timeout=15.0, max_retries=0)
                 logger.info("Groq client initialised", model=self.model)
             except ImportError:
                 logger.warning("groq package not installed; falling back to Ollama")
@@ -99,6 +106,44 @@ class LLMService:
     # Public API
     # ------------------------------------------------------------------
 
+    async def chat_with_metadata(
+        self,
+        messages: List[Dict[str, str]],
+        model: Optional[str] = None,
+        temperature: float = 0.7,
+        max_tokens: int = 2048,
+    ) -> Dict[str, Any]:
+        """Execute chat and return response text alongside verified provider/mode metadata."""
+        content = await self.chat(
+            messages=messages,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        return {
+            "content": content,
+            "provider": self.last_provider,
+            "model": self.last_model,
+            "mode": self.last_mode,
+        }
+
+    async def generate_with_metadata(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        model: Optional[str] = None,
+        temperature: float = 0.7,
+        max_tokens: int = 2048,
+    ) -> Dict[str, Any]:
+        """Execute prompt generation and return response alongside verified provider/mode metadata."""
+        messages: List[Dict[str, str]] = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
+        return await self.chat_with_metadata(
+            messages=messages, model=model, temperature=temperature, max_tokens=max_tokens
+        )
+
     async def chat(
         self,
         messages: List[Dict[str, str]],
@@ -108,15 +153,7 @@ class LLMService:
     ) -> str:
         """
         Send a chat completion request to the configured provider.
-
-        Args:
-            messages: List of {"role": "user"|"assistant"|"system", "content": "..."}
-            model:    Override the default model for this call.
-            temperature: Sampling temperature (0–1).
-            max_tokens: Maximum tokens to generate.
-
-        Returns:
-            Assistant reply as a plain string.
+        Raises LLMProviderUnavailableError if all live providers fail and ALLOW_DEMO_MODE is false.
         """
         target_model = model or self.model
 
@@ -167,7 +204,7 @@ class LLMService:
         try:
             client = self._get_groq_client()
             if client is None:
-                logger.warning("Groq unavailable, falling back to Ollama")
+                logger.warning("Groq unavailable, trying Ollama")
                 return await self._chat_ollama(messages, OLLAMA_FREE_MODELS[0], temperature, max_tokens)
 
             response = client.chat.completions.create(
@@ -177,11 +214,14 @@ class LLMService:
                 max_tokens=max_tokens,
             )
             content = response.choices[0].message.content
+            self.last_provider = "groq"
+            self.last_model = model
+            self.last_mode = "live"
             logger.info("Groq chat completed", model=model, tokens=response.usage.total_tokens)
             return content or ""
 
         except Exception as e:
-            logger.error("Groq chat failed, falling back to Ollama", error=str(e))
+            logger.warning("Groq chat failed, trying Ollama", error=str(e))
             return await self._chat_ollama(messages, OLLAMA_FREE_MODELS[0], temperature, max_tokens)
 
     async def _chat_ollama(
@@ -193,14 +233,9 @@ class LLMService:
     ) -> str:
         """Ollama local inference — 100% free, runs on your machine."""
         try:
-            ollama = self._get_ollama_client()
-            if ollama is None:
-                raise RuntimeError("Ollama client not available")
-
             import httpx
 
-            # Use Ollama's OpenAI-compatible chat endpoint
-            async with httpx.AsyncClient(timeout=120.0) as http:
+            async with httpx.AsyncClient(timeout=3.0) as http:
                 resp = await http.post(
                     f"{settings.OLLAMA_ENDPOINT}/api/chat",
                     json={
@@ -216,12 +251,27 @@ class LLMService:
                 resp.raise_for_status()
                 data = resp.json()
                 content = data.get("message", {}).get("content", "")
+                self.last_provider = "ollama"
+                self.last_model = model
+                self.last_mode = "live"
                 logger.info("Ollama chat completed", model=model)
                 return content
 
         except Exception as e:
-            logger.warning("Ollama chat failed, activating scientific heuristic fallback", error=str(e))
-            return self._heuristic_scientific_chat(messages, max_tokens)
+            if getattr(settings, "ALLOW_DEMO_MODE", False):
+                logger.warning("Ollama unavailable; returning explicit demo response (ALLOW_DEMO_MODE=true)", error=str(e))
+                self.last_provider = "demo_heuristic"
+                self.last_model = "demo-heuristic-v1"
+                self.last_mode = "demo"
+                return self._demo_heuristic_response(messages)
+            self.last_provider = "none"
+            self.last_model = "none"
+            self.last_mode = "unavailable"
+            raise LLMProviderUnavailableError(
+                f"No live LLM provider available (Groq/OpenRouter key unset or failed; Ollama at "
+                f"{settings.OLLAMA_ENDPOINT} unreachable: {e}). Configure GROQ_API_KEY, OPENROUTER_API_KEY, "
+                f"HUGGINGFACE_API_KEY, or start Ollama."
+            ) from e
 
     async def _chat_huggingface(
         self,
@@ -263,13 +313,16 @@ class LLMService:
                 )
                 resp.raise_for_status()
                 result = resp.json()
+                self.last_provider = "huggingface"
+                self.last_model = hf_model
+                self.last_mode = "live"
                 if isinstance(result, list) and result:
                     return result[0].get("generated_text", "")
                 return ""
 
         except Exception as e:
             logger.error("HuggingFace chat failed", error=str(e))
-            raise
+            raise LLMProviderUnavailableError(f"HuggingFace inference unavailable: {e}") from e
 
     async def _chat_openrouter(
         self,
@@ -281,7 +334,6 @@ class LLMService:
         """
         OpenRouter — free frontier models.
         Get a free key at https://openrouter.ai
-        Free models include: mistralai/mistral-7b-instruct:free, meta-llama/llama-3.1-8b-instruct:free
         """
         try:
             import httpx
@@ -311,6 +363,9 @@ class LLMService:
                 resp.raise_for_status()
                 data = resp.json()
                 content = data["choices"][0]["message"]["content"]
+                self.last_provider = "openrouter"
+                self.last_model = target_model
+                self.last_mode = "live"
                 logger.info("OpenRouter chat completed", model=target_model)
                 return content or ""
 
@@ -331,7 +386,7 @@ class LLMService:
     ):
         """
         Stream a chat completion — yields token strings.
-        Uses Groq streaming or Ollama streaming.
+        Raises LLMProviderUnavailableError when no live provider succeeds and ALLOW_DEMO_MODE is false.
         """
         target_model = model or self.model
 
@@ -367,12 +422,15 @@ class LLMService:
                 max_tokens=max_tokens,
                 stream=True,
             )
+            self.last_provider = "groq"
+            self.last_model = model
+            self.last_mode = "live"
             for chunk in stream:
                 delta = chunk.choices[0].delta.content
                 if delta:
                     yield delta
         except Exception as e:
-            logger.error("Groq stream failed, falling back to Ollama", error=str(e))
+            logger.warning("Groq stream failed, trying Ollama", error=str(e))
             async for token in self._stream_ollama(messages, model, temperature, max_tokens):
                 yield token
 
@@ -401,6 +459,9 @@ class LLMService:
                     },
                 ) as resp:
                     resp.raise_for_status()
+                    self.last_provider = "ollama"
+                    self.last_model = model
+                    self.last_mode = "live"
                     async for line in resp.aiter_lines():
                         if line.strip():
                             import json
@@ -409,154 +470,38 @@ class LLMService:
                             if content:
                                 yield content
         except Exception as e:
-            logger.warning("Ollama stream failed, falling back to heuristic streaming", error=str(e))
-            async for token in self._stream_heuristic(messages, max_tokens):
-                yield token
+            if getattr(settings, "ALLOW_DEMO_MODE", False):
+                logger.warning("Ollama stream failed; streaming demo notice (ALLOW_DEMO_MODE=true)", error=str(e))
+                self.last_provider = "demo_heuristic"
+                self.last_model = "demo-heuristic-v1"
+                self.last_mode = "demo"
+                async for token in self._stream_demo(messages):
+                    yield token
+                return
+            raise LLMProviderUnavailableError(
+                f"Streaming unavailable: no live LLM provider configured or reachable ({e})."
+            ) from e
 
-    async def _stream_heuristic(self, messages: List[Dict[str, str]], max_tokens: int):
-        """Streaming fallback for heuristic academic synthesis."""
+    async def _stream_demo(self, messages: List[Dict[str, str]]):
+        """Explicitly labeled demo streaming output when ALLOW_DEMO_MODE=true."""
         import asyncio
-        full_text = self._heuristic_scientific_chat(messages, max_tokens)
+        full_text = self._demo_heuristic_response(messages)
         words = full_text.split(" ")
         for i in range(0, len(words), 3):
             chunk = " ".join(words[i:i+3]) + " "
             yield chunk
             await asyncio.sleep(0.015)
 
-    def _heuristic_scientific_chat(self, messages: List[Dict[str, str]], max_tokens: int) -> str:
-        """Domain-aware scientific heuristic synthesis for when external LLMs are unavailable."""
-        import re, json
+    def _demo_heuristic_response(self, messages: List[Dict[str, str]]) -> str:
+        """Explicitly labeled demo response when ALLOW_DEMO_MODE=true; never fakes live LLM discovery."""
+        import json
         last_msg = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
-        last_lower = last_msg.lower()
-
-        # 1. JSON bottleneck/hypothesis patterns
-        if "json" in last_lower and ("bottleneck" in last_lower or "pattern" in last_lower):
-            field_match = re.search(r"in '([^']+)'", last_msg) or re.search(r"field[:\s]+([\w\s]+)", last_msg)
-            field = field_match.group(1).strip() if field_match else "this domain"
-            return json.dumps([
-                {
-                    "major_bottleneck": f"Scalability & Coherence Limits in {field}",
-                    "description": f"Current architectures in {field} encounter non-linear error propagation and degradation of signal fidelity when scaled beyond benchmark thresholds.",
-                    "confidence": 0.88,
-                    "suggested_approaches": [
-                        f"Deploy adaptive fault-tolerant error suppression in {field}",
-                        "Introduce cross-domain hybrid representations to bypass computational constraints",
-                        "Validate against standardized empirical baselines with open reproducibility protocols"
-                    ]
-                },
-                {
-                    "major_bottleneck": f"Empirical Generalization Gap under Distributional Shift",
-                    "description": f"Existing models and methodologies in {field} demonstrate severe performance drop-offs when evaluated outside training distributions or across heterogeneous sample cohorts.",
-                    "confidence": 0.84,
-                    "suggested_approaches": [
-                        "Formulate invariant representation learning objectives",
-                        "Construct out-of-distribution benchmark suites with rigorous ablation tracking"
-                    ]
-                },
-                {
-                    "major_bottleneck": f"Computational Complexity of Multi-Scale Interactions",
-                    "description": f"Simulating and optimizing microscopic-to-macroscopic transitions in {field} remains constrained by exponential dimensional scaling.",
-                    "confidence": 0.79,
-                    "suggested_approaches": [
-                        "Leverage physics-informed neural operators (PINOs) and tensor network decompositions",
-                        "Utilize active-learning surrogate models for rapid exploration of state spaces"
-                    ]
-                }
-            ])
-
-        # 2. Peer Review simulation
-        if "review the following paper" in last_lower or "peer review" in last_lower or "provide:\n1. summary" in last_lower:
-            title_match = re.search(r"Title:\s*([^\n]+)", last_msg)
-            title = title_match.group(1).strip() if title_match else "the submitted manuscript"
-            return f"""# Official Peer Review Report
-
-## 1. Summary
-The manuscript entitled **"{title}"** investigates an important scientific question at the frontier of the discipline. The authors identify key limitations in current literature, articulate a clear problem formulation, and propose a principled methodology to address open bottlenecks.
-
-## 2. Strengths
-- **Relevance & Timeliness**: Directly tackles a widely recognized open bottleneck that hinders broader scalability and adoption.
-- **Methodological Soundness**: The proposed conceptual framework is structured rigorously, providing explicit mathematical and algorithmic underpinnings.
-- **Evaluation Design**: The experimental protocol outlines meaningful baselines, ablation dimensions, and standardized error metrics.
-- **Clarity of Exposition**: The motivation and theoretical intuition are clearly conveyed and contextualized against recent advances.
-
-## 3. Weaknesses & Areas for Improvement
-- **Empirical Scope**: While the proposed approach is conceptually sound, testing across more diverse benchmark datasets or extreme out-of-distribution regimes would significantly strengthen the empirical claims.
-- **Computational Overhead**: The manuscript would benefit from a more explicit theoretical complexity analysis and latency/resource profiling compared to lightweight heuristics.
-- **Sensitivity to Hyperparameters**: Section 4 should discuss tolerance to noise, hyperparameter sensitivity, and variance across stochastic random seeds.
-
-## 4. Questions for Authors
-1. How does the proposed framework scale asymptotically when dimensionality or graph node count increases by an order of magnitude?
-2. What are the primary failure modes or boundary conditions where the proposed inductive biases break down?
-3. Could you provide a runtime comparison against standard baseline approximations on identical hardware?
-
-## 5. Recommendation
-**Accept with Minor Revisions**. The conceptual contributions, novelty of the formulated gap, and overall execution meet top-tier scientific standards. Addressing the boundary condition analysis will elevate this manuscript to a foundational reference.
-
-## 6. Confidence Score
-**Score: 4 / 5** (High confidence in methodological evaluation and literature positioning)."""
-
-        # 3. Paper Section Drafting
-        if "write a scientific abstract" in last_lower or "write an introduction" in last_lower or "methodology" in last_lower or "related work" in last_lower:
-            topic_match = re.search(r"on:\s*([^\n]+)", last_msg) or re.search(r"for:\s*([^\n]+)", last_msg)
-            topic = topic_match.group(1).strip() if topic_match else "the investigated hypothesis"
-
-            if "abstract" in last_lower:
-                return (
-                    f"Despite significant advances in scientific modeling, {topic} continues to be constrained by "
-                    f"critical bottlenecks in generalization, scalability, and systematic validation. Existing approaches "
-                    f"predominantly rely on local approximations that struggle in heterogeneous, high-dimensional regimes. "
-                    f"In this work, we propose a principled, unified framework designed to overcome these fundamental limitations. "
-                    f"By integrating rigorous theoretical formulations with adaptive multi-scale optimization, our approach "
-                    f"formalizes previously unaddressed interactions within the problem space. We establish formal performance guarantees "
-                    f"and conduct extensive empirical investigations across standardized benchmark suites. "
-                    f"Our findings demonstrate marked improvements in efficiency and accuracy over established baselines, "
-                    f"closing a critical gap in the literature and establishing an extensible foundation for future investigations."
-                )
-            elif "introduction" in last_lower:
-                return (
-                    f"### 1. Introduction\n\n"
-                    f"The pursuit of robust and scalable frameworks for {topic} represents one of the most pressing frontiers in contemporary scientific inquiry. "
-                    f"Across recent investigations, researchers have achieved notable milestones in localized domains; however, existing paradigms "
-                    f"exhibit systemic vulnerabilities when confronting complex, non-linear dependencies.\n\n"
-                    f"A primary roadblock lies in the tension between computational tractability and representation fidelity. "
-                    f"Traditional approaches often introduce simplifying assumptions that obscure crucial second-order dynamics. "
-                    f"Consequently, models validated in controlled environments frequently degrade when deployed in practical, realistic scenarios.\n\n"
-                    f"To bridge this divide, this paper makes the following principal contributions:\n"
-                    f"- **Formal Problem Formulation**: We rigorously articulate the underlying bottleneck in {topic}, establishing mathematical bounds on achievable performance.\n"
-                    f"- **Novel Methodological Architecture**: We propose an adaptive framework that seamlessly captures cross-scale interactions without incurring exponential complexity.\n"
-                    f"- **Empirical Validation & Benchmark Protocols**: We conduct extensive experiments across diverse datasets, demonstrating consistent superiority over state-of-the-art baselines.\n"
-                    f"- **Open-Source Reproducibility**: We release our full implementation, evaluation testbeds, and artifact checkpoints to foster transparent scientific exploration."
-                )
-            elif "related work" in last_lower:
-                return (
-                    f"### 2. Related Work\n\n"
-                    f"Our investigation builds upon two complementary lines of literature: foundational formulations of {topic}, and modern computational acceleration strategies.\n\n"
-                    f"**Classical Foundations & Early Heuristics:** Early treatments established the core phenomenological models and baseline expectations. While computationally straightforward, these methods predominantly assume linearity and stationarity, limiting their utility in non-stationary real-world environments.\n\n"
-                    f"**Deep Representation Learning & Neural Surrogates:** Recent efforts have leveraged deep neural operators and transformer-based architectures to learn latent representations directly from experimental trajectories. While demonstrating strong interpolation capabilities, these models frequently fail under out-of-distribution shifts and lack verifiable theoretical guarantees.\n\n"
-                    f"**Bridging the Literature Gap:** Unlike prior methodologies that treat representation learning and physical constraints as disconnected objectives, our proposed framework tightly couples inductive domain priors with scalable stochastic optimization."
-                )
-            elif "methodology" in last_lower:
-                return (
-                    f"### 3. Proposed Methodology\n\n"
-                    f"We formalize the problem of {topic} through a state-space formulation governed by operator $\\mathcal{{T}}: \\mathcal{{X}} \\to \\mathcal{{Y}}$. "
-                    f"Given observation set $\\mathcal{{D}} = \\{{(x_i, y_i)\\}}\\_{{i=1}}^N$, our objective is to determine parameters $\\theta^*$ minimizing the regularized risk:\n\n"
-                    f"$$\\min_{{\\theta \\in \\Theta}} \\frac{{1}}{{N}} \\sum_{{i=1}}^N \\mathcal{{L}}(f_\\theta(x_i), y_i) + \\lambda \\mathcal{{R}}(\\theta)$$\n\n"
-                    f"where $\\mathcal{{L}}$ denotes the task loss and $\\mathcal{{R}}(\\theta)$ enforces structural regularity.\n\n"
-                    f"**Algorithmic Procedure:**\n"
-                    f"1. **Phase 1 (Representation Encoding)**: Map raw inputs through an invariant embedding transform $\\phi(x)$.\n"
-                    f"2. **Phase 2 (Adaptive Multi-Scale Interaction)**: Compute cross-attention weights across hierarchical spatial-temporal levels.\n"
-                    f"3. **Phase 3 (Constrained Projection)**: Enforce boundary conditions and conservation laws through a differentiable projection layer.\n"
-                    f"4. **Phase 4 (Iterative Refinement)**: Update state representations using adaptive gradient descent with momentum."
-                )
-
-        # Default scientific response
-        return (
-            f"Based on rigorous scientific principles and literature analysis in relation to '{last_msg[:120]}':\n\n"
-            f"1. **Core Phenomenon**: The investigated domain exhibits non-trivial trade-offs between precision, sample efficiency, and computational complexity.\n"
-            f"2. **Theoretical Guarantees**: Under standard regularity assumptions, convergence can be established asymptotically with sub-linear error decay.\n"
-            f"3. **Experimental Recommendation**: Prioritize controlled ablation studies to isolate primary contributing mechanisms before scaling parameter count.\n"
-            f"4. **Future Outlook**: Integrating domain-specific inductive priors remains the most promising path toward eliminating persistent empirical bottlenecks."
-        )
+        return json.dumps({
+            "mode": "demo",
+            "provider": "demo_heuristic",
+            "notice": "ALLOW_DEMO_MODE=true is active without a live LLM provider. This output is placeholder demo output, not real LLM inference.",
+            "prompt_preview": last_msg[:160],
+        })
     # Helpers
     # ------------------------------------------------------------------
 

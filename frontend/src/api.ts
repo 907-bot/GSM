@@ -177,6 +177,29 @@ export const api = {
       body: JSON.stringify({ subject, max_papers: maxPapers }),
     }),
 
+  analyzeGapsAsync: (subject: string, maxPapers = 15) =>
+    request<{
+      task_id: string
+      subject: string
+      status: string
+      message: string
+    }>('/gaps/analyze/async', {
+      method: 'POST',
+      body: JSON.stringify({ subject, max_papers: maxPapers }),
+    }),
+
+  getGapAnalysisStatus: (taskId: string) =>
+    request<{
+      task_id: string
+      subject: string
+      status: 'queued' | 'processing' | 'completed' | 'failed'
+      percent: number
+      stage: string
+      message: string
+      result?: any
+      error?: string
+    }>(`/gaps/analyze/status/${encodeURIComponent(taskId)}`),
+
   generatePublishedPaper: (params: {
     topic: string
     gap: string

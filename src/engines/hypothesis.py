@@ -3,6 +3,7 @@
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 import inspect
+from uuid import UUID, uuid5, NAMESPACE_URL
 import structlog
 from ..bus import event_bus
 from ..events import EventType
@@ -13,6 +14,14 @@ from ..services.embeddings import embedding_service
 from ..database import db
 
 logger = structlog.get_logger()
+
+
+def _to_uuid(raw_id: Any) -> UUID:
+    """Convert arbitrary paper ID strings (arXiv, OpenAlex URL, etc.) into deterministic UUIDs."""
+    try:
+        return UUID(str(raw_id))
+    except Exception:
+        return uuid5(NAMESPACE_URL, str(raw_id))
 
 
 class HypothesisGenerator:
@@ -52,24 +61,6 @@ class HypothesisGenerator:
 
         all_hypotheses.sort(key=lambda h: h.confidence, reverse=True)
         hypotheses = all_hypotheses[:num_hypotheses]
-
-        # Fallback: ensure at least 1 hypothesis even with no data
-        if not hypotheses:
-            hypotheses.append(Hypothesis(
-                hypothesis_text=(
-                    "Exploratory hypothesis: the intersection of multiple fields "
-                    "in this knowledge graph may reveal overlooked connections. "
-                    "Add papers and findings to enable targeted hypothesis generation."
-                ),
-                confidence=0.3,
-                related_concepts=["exploratory", "knowledge_graph"],
-                source_category="exploratory",
-                suggested_experiments=[
-                    "Populate the knowledge base with domain-specific papers",
-                    "Perform systematic review of indexed literature",
-                    "Identify 3-5 candidate relationships for initial investigation",
-                ],
-            ))
 
         for hypothesis in hypotheses:
             await event_bus.hypothesis_generated(hypothesis)
@@ -200,7 +191,7 @@ class HypothesisGenerator:
             hypotheses.append(Hypothesis(
                 hypothesis_text=hypothesis_text,
                 confidence=round(0.5 + 0.1 * min(len(evidence), 5), 2),
-                supporting_evidence=[UUID(ei.paper_id) for ei in evidence if ei.paper_id],
+                supporting_evidence=[_to_uuid(ei.paper_id) for ei in evidence if ei.paper_id],
                 evidence_items=evidence,
                 related_concepts=[category] + concepts[:3],
                 source_category="findings",
@@ -265,7 +256,7 @@ class HypothesisGenerator:
                             f"Hidden pattern exists between {cat_a} and {cat_b}",
                         ),
                         confidence=min(0.95, parsed.get("confidence", 0.5)),
-                        supporting_evidence=[UUID(ei.paper_id) for ei in evidence if ei.paper_id],
+                        supporting_evidence=[_to_uuid(ei.paper_id) for ei in evidence if ei.paper_id],
                         evidence_items=evidence,
                         related_concepts=[cat_a, cat_b, parsed.get("mechanism", "")],
                         source_category="findings",
@@ -277,18 +268,7 @@ class HypothesisGenerator:
                         ],
                     ))
                 except Exception as e:
-                    logger.warning("LLM cross-category hypothesis failed", error=str(e))
-                    hypotheses.append(Hypothesis(
-                        hypothesis_text=f"Cross-connection may exist between {cat_a} and {cat_b} research domains",
-                        confidence=0.4,
-                        supporting_evidence=[UUID(ei.paper_id) for ei in evidence if ei.paper_id],
-                        evidence_items=evidence,
-                        related_concepts=[cat_a, cat_b],
-                        source_category="findings",
-                        suggested_experiments=[
-                            f"Explore connections between {cat_a} and {cat_b}",
-                        ],
-                    ))
+                    logger.info("LLM cross-category hypothesis skipped/unavailable", error=str(e), categories=[cat_a, cat_b])
 
         return hypotheses
 
@@ -321,7 +301,7 @@ class HypothesisGenerator:
                     f"suggests divergent mechanisms or unaccounted variables."
                 ),
                 confidence=0.7,
-                supporting_evidence=[UUID(ei.paper_id) for ei in evidence if ei.paper_id],
+                supporting_evidence=[_to_uuid(ei.paper_id) for ei in evidence if ei.paper_id],
                 evidence_items=evidence,
                 related_concepts=["contradiction_resolution"],
                 source_category="contradictions",
@@ -388,7 +368,7 @@ class HypothesisGenerator:
                     f"{evidence_text if evidence else '— further search may reveal links'}"
                 ),
                 confidence=0.5,
-                supporting_evidence=[UUID(ei.paper_id) for ei in evidence if ei.paper_id],
+                supporting_evidence=[_to_uuid(ei.paper_id) for ei in evidence if ei.paper_id],
                 evidence_items=evidence,
                 related_concepts=[source_concept, target_concept],
                 source_category="patterns",

@@ -27,6 +27,13 @@ celery_app.conf.update(
     task_soft_time_limit=3000,
     worker_max_tasks_per_child=100,
     worker_prefetch_multiplier=1,
+    broker_connection_retry=False,
+    broker_connection_retry_on_startup=False,
+    broker_transport_options={
+        "socket_connect_timeout": 1,
+        "socket_timeout": 1,
+        "retry_on_timeout": False,
+    },
 )
 
 # Scheduled tasks

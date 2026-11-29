@@ -8,6 +8,7 @@ Set EMBEDDING_BACKEND=remote → force HuggingFace HTTP API
 Default: auto-detect (local if sentence-transformers importable, else remote)
 """
 import asyncio
+import hashlib
 import numpy as np
 from typing import List, Optional
 from ..config import settings
@@ -15,15 +16,16 @@ import structlog
 
 logger = structlog.get_logger()
 
-# ── Attempt local import (will fail gracefully in the Docker container) ──
+# ── Attempt local import (optional extra: pip install -e ".[embeddings]") ──
 try:
     from sentence_transformers import SentenceTransformer
     _HAS_SENTENCE_TRANSFORMERS = True
 except ImportError:
+    SentenceTransformer = None  # Expose attribute so tests can patch cleanly without package installed
     _HAS_SENTENCE_TRANSFORMERS = False
     logger.info(
         "sentence-transformers not installed — using HuggingFace HTTP API for embeddings",
-        tip="To enable local embeddings: pip install sentence-transformers",
+        tip="To enable local embeddings: pip install -e '.[embeddings]'",
     )
 
 
@@ -35,73 +37,88 @@ class EmbeddingService:
 
     def __init__(self):
         self._model = None
+        self._model_cls = None
+        self.last_mode = "uninitialized"
+        self._force_remote = False
         backend = getattr(settings, "EMBEDDING_BACKEND", "auto").lower()
-        if backend == "local":
-            self._use_local = True
-        elif backend == "remote":
-            self._use_local = False
-        else:
-            # auto: use local if available
-            self._use_local = _HAS_SENTENCE_TRANSFORMERS
+        if backend == "remote":
+            self._force_remote = True
 
-        if self._use_local:
+        if self._should_use_local():
             logger.info("EmbeddingService: local mode (sentence-transformers)", model=settings.EMBEDDING_MODEL)
         else:
             logger.info("EmbeddingService: remote mode (HuggingFace HTTP API)", model=settings.EMBEDDING_MODEL)
 
+    def _should_use_local(self) -> bool:
+        if self._force_remote:
+            return False
+        backend = getattr(settings, "EMBEDDING_BACKEND", "auto").lower()
+        if backend == "remote":
+            return False
+        if backend == "local":
+            return SentenceTransformer is not None
+        return SentenceTransformer is not None
+
+    @property
+    def _use_local(self) -> bool:
+        return self._should_use_local()
+
+    @_use_local.setter
+    def _use_local(self, val: bool) -> None:
+        self._force_remote = not val
+
     @property
     def model(self):
-        if self._model is None and self._use_local:
+        if self._should_use_local() and (self._model is None or self._model_cls is not SentenceTransformer):
             logger.info("Loading local embedding model", model=settings.EMBEDDING_MODEL)
             try:
-                self._model = SentenceTransformer(settings.EMBEDDING_MODEL)
-            except Exception as e:
-                logger.warning("Local embedding model unavailable; switching to hash/remote fallback", error=str(e))
-                self._use_local = False
-                return None
-        return self._model
+                self._model = SentenceTransformer(settings.EMBEDDING_MODEL, local_files_only=True)
+                self._model_cls = SentenceTransformer
+            except Exception:
+                try:
+                    self._model = SentenceTransformer(settings.EMBEDDING_MODEL)
+                    self._model_cls = SentenceTransformer
+                except Exception as e:
+                    logger.warning("Local embedding model unavailable; switching to hash/remote fallback", error=str(e))
+                    self._force_remote = True
+                    return None
+        return self._model if self._should_use_local() else None
 
     # ── Core embed methods ─────────────────────────────────────────────
 
     async def embed_text(self, text: str) -> np.ndarray:
-        if self._use_local:
+        if self._should_use_local():
             loop = asyncio.get_event_loop()
             try:
+                model = self.model
                 embedding = await loop.run_in_executor(
-                    None, lambda: self.model.encode(text, convert_to_numpy=True) if self.model else None
+                    None, lambda: model.encode(text, convert_to_numpy=True) if model else None
                 )
                 if embedding is not None:
+                    self.last_mode = "local"
                     return embedding
             except Exception as e:
                 logger.warning("Local embedding failed; using fallback embedding", error=str(e))
-                self._use_local = False
-            return await self._embed_remote(text)
-        else:
-            return await self._embed_remote(text)
+        return await self._embed_remote(text)
 
     async def embed_texts(self, texts: List[str], batch_size: int = 32) -> List[np.ndarray]:
-        if self._use_local:
+        if self._should_use_local():
             loop = asyncio.get_event_loop()
             try:
+                model = self.model
                 embeddings = await loop.run_in_executor(
                     None,
-                    lambda: self.model.encode(
+                    lambda: model.encode(
                         texts, batch_size=batch_size, convert_to_numpy=True,
                         show_progress_bar=len(texts) > 100,
-                    ) if self.model else None,
+                    ) if model else None,
                 )
                 if embeddings is not None:
+                    self.last_mode = "local"
                     return embeddings.tolist()
             except Exception as e:
                 logger.warning("Local batch embedding failed; using fallback embeddings", error=str(e))
-                self._use_local = False
-            return [await self._embed_remote(text) for text in texts]
-        else:
-            results = []
-            for text in texts:
-                emb = await self._embed_remote(text)
-                results.append(emb)
-            return results
+        return [await self._embed_remote(text) for text in texts]
 
     async def embed_paper(self, title: str, abstract: str = None) -> np.ndarray:
         text = f"{title} {abstract}" if abstract else title
@@ -140,18 +157,20 @@ class EmbeddingService:
                     # HF returns list of lists (sentence embedding)
                     if isinstance(data, list) and data:
                         vec = data[0] if isinstance(data[0], list) else data
+                        self.last_mode = "huggingface_api"
                         return np.array(vec, dtype=np.float32)
             except Exception as e:
                 logger.warning("HuggingFace embedding API failed, using hash fallback", error=str(e))
 
         # ── Last resort: deterministic hash-based pseudo-embedding ──
-        # Not semantically meaningful but prevents crashes.
-        # Replace with a real API key for production use.
+        # Not semantically meaningful; prevents crashes when offline/unconfigured.
         logger.warning(
             "No HUGGINGFACE_API_KEY set — using hash pseudo-embedding (not semantic!)",
-            tip="Set HUGGINGFACE_API_KEY in .env for real embeddings",
+            tip="Set HUGGINGFACE_API_KEY in .env or install gsm-os[embeddings] for real embeddings",
         )
-        rng = np.random.default_rng(seed=abs(hash(text)) % (2**31))
+        self.last_mode = "hash_pseudo"
+        digest = int.from_bytes(hashlib.sha256(text.encode("utf-8")).digest()[:8], "big")
+        rng = np.random.default_rng(seed=digest)
         return rng.random(384).astype(np.float32)
 
     # ── Similarity utilities ───────────────────────────────────────────

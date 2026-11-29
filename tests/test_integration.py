@@ -148,8 +148,57 @@ class TestPapers:
 
 
 class TestHypotheses:
+    async def test_hypothesis_empty_state_returns_no_filler(self, client: AsyncClient, auth_headers: dict):
+        """Empty knowledge base should return [] instead of fake 0.3 confidence filler."""
+        gen = await client.post(
+            "/hypotheses/generate",
+            json={"num_hypotheses": 3},
+            headers=auth_headers,
+        )
+        assert gen.status_code == 200
+        data = gen.json()
+        assert data["hypotheses"] == []
+        assert data["total"] == 0
+        assert "message" in data
+
     async def test_hypothesis_lifecycle(self, client: AsyncClient, auth_headers: dict):
-        """Test the full hypothesis lifecycle in one flow: generate → evidence → evaluate → experiment."""
+        """Test the full hypothesis lifecycle backed by real papers: ingest → generate → evidence → evaluate → experiment."""
+        import uuid as _uuid
+
+        # 0) Seed 2 real papers in the same category so grounded synthesis triggers
+        await db.upsert_paper(
+            paper_id=str(_uuid.uuid4()),
+            title="Barren Plateaus in Quantum Neural Networks",
+            abstract="Gradient magnitudes decay exponentially with qubit depth, blocking scalable optimization.",
+            authors=["A. Researcher"],
+            doi=None,
+            source="arxiv",
+            source_id="2405.00001",
+            url="https://arxiv.org/abs/2405.00001",
+            published_at="2024-05-01",
+            categories=["Quantum Computing"],
+            citations_count=15,
+            quality_score=0.9,
+            provenance={"source": "test"},
+            metadata={},
+        )
+        await db.upsert_paper(
+            paper_id=str(_uuid.uuid4()),
+            title="Noise-Resilient Ansatz Construction for NISQ Circuits",
+            abstract="Locality-preserving entangling layers mitigate barren plateau variance under depolarizing noise.",
+            authors=["B. Scientist"],
+            doi=None,
+            source="arxiv",
+            source_id="2405.00002",
+            url="https://arxiv.org/abs/2405.00002",
+            published_at="2024-05-02",
+            categories=["Quantum Computing"],
+            citations_count=12,
+            quality_score=0.9,
+            provenance={"source": "test"},
+            metadata={},
+        )
+
         # 1) Generate
         gen = await client.post(
             "/hypotheses/generate",
@@ -192,10 +241,23 @@ class TestHypotheses:
         assert "description" in rec
 
 
-# ── Health endpoint ────────────────────────────────────────────────────
+# ── Security & Health endpoints ───────────────────────────────────────
 
 
-class TestHealth:
+class TestSecurityAndHealth:
     async def test_health(self, client: AsyncClient):
         resp = await client.get("/health")
         assert resp.status_code == 200
+
+    def test_validate_security_rejects_default_jwt_in_production(self):
+        from unittest.mock import patch
+        with patch.object(settings, "ENVIRONMENT", "production"), \
+             patch.object(settings, "JWT_SECRET_KEY", "change-me-in-production-use-a-strong-random-key"):
+            with pytest.raises(RuntimeError, match="JWT_SECRET_KEY"):
+                settings.validate_security()
+
+    def test_validate_security_allows_strong_key_in_production(self):
+        from unittest.mock import patch
+        with patch.object(settings, "ENVIRONMENT", "production"), \
+             patch.object(settings, "JWT_SECRET_KEY", "a" * 48):
+            settings.validate_security()

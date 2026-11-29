@@ -38,6 +38,17 @@ class SemanticMemory:
     def close(self):
         """Close the driver connection."""
         self.driver.close()
+
+    async def ping(self) -> bool:
+        """Verify live Neo4j connectivity (raises on connection failure)."""
+        import asyncio
+
+        def _check():
+            with self.driver.session(database=settings.NEO4J_DATABASE) as session:
+                session.run("RETURN 1 AS ok").consume()
+
+        await asyncio.wait_for(asyncio.to_thread(_check), timeout=2.0)
+        return True
     
     async def create_concept(self, name: str, concept_type: str, properties: Dict[str, Any] = None) -> str:
         """Create a concept node."""

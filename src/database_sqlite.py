@@ -4,6 +4,7 @@ import sqlite3
 import json
 import asyncio
 import os
+import threading
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ logger = structlog.get_logger()
 
 
 def _get_conn(db_path: str) -> sqlite3.Connection:
+    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
     conn = sqlite3.connect(db_path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -28,14 +30,27 @@ class SQLiteBackend(DatabaseBackend):
 
     def __init__(self, db_path: str):
         self._db_path = db_path
+        self._initialized = False
+        self._init_lock = threading.Lock()
 
     async def connect(self) -> None:
-        os.makedirs(os.path.dirname(self._db_path) or ".", exist_ok=True)
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, self._init_db)
+        await loop.run_in_executor(None, self._ensure_initialized)
 
     async def close(self) -> None:
         pass  # SQLite connections are short-lived (open/close per query)
+
+    def _ensure_initialized(self) -> None:
+        if self._initialized:
+            return
+        with self._init_lock:
+            if not self._initialized:
+                self._init_db()
+                self._initialized = True
+
+    def _open_conn(self) -> sqlite3.Connection:
+        self._ensure_initialized()
+        return _get_conn(self._db_path)
 
     def _init_db(self) -> None:
         conn = _get_conn(self._db_path)
@@ -130,16 +145,20 @@ class SQLiteBackend(DatabaseBackend):
 
     @contextmanager
     def _conn_cm(self):
-        conn = _get_conn(self._db_path)
+        conn = self._open_conn()
         try:
             yield conn
             conn.commit()
         finally:
             conn.close()
 
+    async def ping(self) -> bool:
+        await self._fetchone("SELECT 1 AS ok")
+        return True
+
     async def _execute(self, sql: str, params: tuple = ()) -> int:
         def _run():
-            conn = _get_conn(self._db_path)
+            conn = self._open_conn()
             try:
                 conn.execute(sql, params)
                 conn.commit()
@@ -150,7 +169,7 @@ class SQLiteBackend(DatabaseBackend):
 
     async def _fetchone(self, sql: str, params: tuple = ()) -> Optional[Dict[str, Any]]:
         def _run():
-            conn = _get_conn(self._db_path)
+            conn = self._open_conn()
             try:
                 row = conn.execute(sql, params).fetchone()
                 return dict(row) if row else None
@@ -160,7 +179,7 @@ class SQLiteBackend(DatabaseBackend):
 
     async def _fetchall(self, sql: str, params: tuple = ()) -> List[Dict[str, Any]]:
         def _run():
-            conn = _get_conn(self._db_path)
+            conn = self._open_conn()
             try:
                 rows = conn.execute(sql, params).fetchall()
                 return [dict(r) for r in rows]

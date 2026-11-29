@@ -31,19 +31,48 @@ def serve(
     host: str = "0.0.0.0",
     port: int = 8000,
     reload: bool = False,
+    workers: int = 1,
 ):
     """Start the API server."""
     import uvicorn
     
     console.print(f"[bold blue]Starting GSM-OS API server on {host}:{port}[/bold blue]")
     
-    uvicorn.run(
-        "src.api.main:app",
-        host=host,
-        port=port,
-        reload=reload,
-        workers=4,
-    )
+    uvicorn_kwargs = {
+        "host": host,
+        "port": port,
+        "reload": reload,
+    }
+    if not reload and workers > 1:
+        uvicorn_kwargs["workers"] = workers
+    
+    uvicorn.run("src.api.main:app", **uvicorn_kwargs)
+
+
+@app.command("create-admin")
+def create_admin(
+    email: str = typer.Option(..., "--email", "-e", help="Admin user email"),
+    password: str = typer.Option(..., "--password", "-p", prompt=True, hide_input=True, help="Admin password (min 8 chars)"),
+    name: str = typer.Option("Administrator", "--name", "-n", help="Display name"),
+    role: str = typer.Option("admin", "--role", "-r", help="Role: admin | researcher | viewer"),
+):
+    """Provision an initial admin or researcher account in the database."""
+    from .database import db
+    from .auth.service import auth_service
+    from .auth.models import UserCreate, UserRole
+
+    async def _create():
+        await db.connect()
+        try:
+            user_role = UserRole(role)
+            user = await auth_service.register(
+                UserCreate(email=email, password=password, name=name, role=user_role)
+            )
+            console.print(f"[bold green]Created {user.role.value} account:[/bold green] {user.email}")
+        finally:
+            await db.close()
+
+    asyncio.run(_create())
 
 
 @app.command()
@@ -87,7 +116,7 @@ def search(
     limit: int = 10,
 ):
     """Search for papers."""
-    from ..agents import get_all_agents
+    from .agents import get_all_agents
     
     console.print(f"[bold yellow]Searching for: {query}[/bold yellow]")
     
@@ -125,7 +154,7 @@ def search(
 @app.command()
 def stats():
     """Show system statistics."""
-    from ..memory import EpisodicMemory, SemanticMemory
+    from .memory import EpisodicMemory, SemanticMemory
     
     console.print("[bold blue]Fetching system statistics...[/bold blue]")
     
@@ -149,7 +178,7 @@ def stats():
 @app.command()
 def replay(time_window: int = 7, sample_size: int = 100):
     """Run the scientific replay system."""
-    from ..engines import ReplayEngine
+    from .engines import ReplayEngine
     
     console.print("[bold yellow]Running replay system...[/bold yellow]")
     
@@ -164,7 +193,7 @@ def replay(time_window: int = 7, sample_size: int = 100):
 @app.command()
 def dream(duration: int = 30):
     """Run the digital dreaming cycle."""
-    from ..engines import ReplayEngine
+    from .engines import ReplayEngine
     
     console.print("[bold yellow]Running dream cycle...[/bold yellow]")
     
@@ -177,7 +206,7 @@ def dream(duration: int = 30):
 @app.command()
 def graph(concept: str, depth: int = 2):
     """Visualize concept graph."""
-    from ..engines import GraphDiscoveryEngine
+    from .engines import GraphDiscoveryEngine
     
     console.print(f"[bold yellow]Visualizing graph for: {concept}[/bold yellow]")
     
@@ -198,8 +227,10 @@ def benchmark():
     sf = results["scifact_benchmark"]["metrics"]
     lp = results["link_prediction_benchmark"]["metrics"]
     bt = results["historical_backtest"]["summary_metrics"]
+    bn = results["bottleneck_benchmark"]["metrics"]
+    bn_mode = results["bottleneck_benchmark"]["evaluation_mode"]
     
-    table = Table(title="Doctoral Dissertation Benchmark Performance")
+    table = Table(title="GSM-OS Empirical Benchmark Performance")
     table.add_column("Benchmark Suite", style="cyan")
     table.add_column("Primary Metric", style="green")
     table.add_column("Score", style="bold yellow")
@@ -211,9 +242,30 @@ def benchmark():
     table.add_row("KG Link Prediction", "Hits@1", f"{lp['hits_at_1']:.1%}", "55.0%")
     table.add_row("Swanson Backtest", "Top-1 Accuracy", f"{bt['top_1_accuracy']:.1%}", "30.0%")
     table.add_row("Swanson Backtest", "Mean Empirical p-value", f"{bt['mean_empirical_p_value']:.4f}", "p < 0.05")
+    table.add_row(f"24-Paper Bottleneck ({bn_mode})", "F1 / Term Grounding", f"{bn['f1']:.3f} / {bn['term_grounding_rate']:.1%}", ">= 0.750")
     
     console.print(table)
     console.print(Panel(results["latex_publication_table"], title="LaTeX Publication Table"))
+
+
+@app.command("eval-bottlenecks")
+def eval_bottlenecks(
+    require_live_llm: bool = typer.Option(False, "--require-live-llm", help="Fail if no live Groq/Ollama/OpenRouter key is active"),
+):
+    """Run the 24-paper labelled BottleneckEngine benchmark (reports live_llm vs extractive_fallback)."""
+    from .benchmarks.bottleneck_eval import bottleneck_benchmark
+
+    console.print("[bold cyan]Running 24-Paper Labelled Bottleneck Extraction Evaluation...[/bold cyan]")
+    res = asyncio.run(bottleneck_benchmark.run_evaluation(require_live_llm=require_live_llm))
+    m = res["metrics"]
+    console.print(Panel(
+        f"Mode: [bold yellow]{res['evaluation_mode']}[/bold yellow] (provider: {res['llm_provider']})\n"
+        f"Papers Evaluated: {res['total_papers']}\n"
+        f"Precision: [green]{m['precision']:.3f}[/green] | Recall: [green]{m['recall']:.3f}[/green] | F1: [bold green]{m['f1']:.3f}[/bold green]\n"
+        f"Gold Technical Term Grounding: [bold]{m['term_grounding_rate']:.1%}[/bold]\n"
+        f"QC vs AI/ML Jaccard Overlap: {m['qc_vs_ml_jaccard_overlap']:.4f} (lower = more domain-specific)",
+        title="24-Paper Bottleneck Benchmark",
+    ))
 
 
 @app.command()
