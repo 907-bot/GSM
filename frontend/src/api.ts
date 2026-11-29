@@ -1,4 +1,4 @@
-export const API_BASE = ((import.meta as any).env?.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '/api'
+export const API_BASE = ((import.meta as any).env?.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || ((import.meta as any).env?.PROD ? 'https://gsm-s6b9.onrender.com' : '/api')
 
 class ApiError extends Error {
   constructor(public status: number, message: string) {

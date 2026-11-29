@@ -5,6 +5,7 @@ import path from 'path'
 const apiTarget = process.env.VITE_API_TARGET || 'http://localhost:8000'
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH || '/GSM/',
   plugins: [react()],
   resolve: {
     alias: {

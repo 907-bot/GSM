@@ -5,6 +5,9 @@ const getWsBase = () => {
   if (envTarget) {
     return envTarget.replace(/^http/, 'ws').replace(/\/$/, '')
   }
+  if ((import.meta as any).env?.PROD) {
+    return 'wss://gsm-s6b9.onrender.com'
+  }
   if (typeof window !== 'undefined') {
     return `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`
   }
