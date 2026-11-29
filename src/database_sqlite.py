@@ -17,11 +17,15 @@ logger = structlog.get_logger()
 
 def _get_conn(db_path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn = sqlite3.connect(db_path, timeout=60.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        conn.execute("PRAGMA busy_timeout=60000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
@@ -53,10 +57,14 @@ class SQLiteBackend(DatabaseBackend):
         return _get_conn(self._db_path)
 
     def _init_db(self) -> None:
-        conn = _get_conn(self._db_path)
-        try:
-            conn.executescript("""
-                CREATE TABLE IF NOT EXISTS users (
+        import time
+        max_attempts = 5
+        for attempt in range(max_attempts):
+            try:
+                conn = _get_conn(self._db_path)
+                try:
+                    conn.executescript("""
+                        CREATE TABLE IF NOT EXISTS users (
                     id TEXT PRIMARY KEY,
                     email TEXT UNIQUE NOT NULL,
                     password_hash TEXT NOT NULL,
@@ -139,9 +147,15 @@ class SQLiteBackend(DatabaseBackend):
                 CREATE INDEX IF NOT EXISTS idx_hypotheses_created ON hypotheses(created_at);
                 CREATE INDEX IF NOT EXISTS idx_hypotheses_source ON hypotheses(source_category);
             """)
-            conn.commit()
-        finally:
-            conn.close()
+                    conn.commit()
+                    return
+                finally:
+                    conn.close()
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e).lower() and attempt < max_attempts - 1:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                raise
 
     @contextmanager
     def _conn_cm(self):

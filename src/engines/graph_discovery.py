@@ -165,8 +165,12 @@ class GraphDiscoveryEngine:
     
     def _calculate_density(self, stats: Dict[str, int]) -> float:
         """Calculate graph density."""
-        nodes = stats.get("concepts", 0) + stats.get("papers", 0)
-        edges = stats.get("relationships", 0)
+        try:
+            nodes = int(stats.get("concepts", 0)) + int(stats.get("papers", 0))
+            edges = int(stats.get("relationships", 0))
+        except (TypeError, ValueError):
+            nodes = 0
+            edges = 0
         
         if nodes < 2:
             return 0.0
@@ -184,11 +188,17 @@ class GraphDiscoveryEngine:
     ) -> List[str]:
         """Generate recommendations for improving the graph."""
         recommendations = []
+        try:
+            concepts = int(stats.get("concepts", 0))
+            relationships = int(stats.get("relationships", 0))
+        except (TypeError, ValueError):
+            concepts = 0
+            relationships = 0
         
-        if stats.get("concepts", 0) < 100:
+        if concepts < 100:
             recommendations.append("Add more concept nodes from recent literature")
         
-        if stats.get("relationships", 0) < 500:
+        if relationships < 500:
             recommendations.append("Discover and create more relationships")
         
         if density < 0.01:

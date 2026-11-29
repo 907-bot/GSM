@@ -139,6 +139,14 @@ class GraphSchema:
         results = {"created": [], "skipped": [], "failed": []}
         driver = self._get_driver()
 
+        # Fast connectivity probe to avoid 24 separate connection timeouts when Neo4j is offline
+        try:
+            with driver.session(database=settings.NEO4J_DATABASE) as session:
+                session.run("RETURN 1").consume()
+        except Exception as e:
+            logger.info("Neo4j offline; skipping graph schema constraint setup", error=str(e))
+            return {"created": [], "skipped": [], "failed": [{"stmt": "ping", "error": str(e)}]}
+
         with driver.session(database=settings.NEO4J_DATABASE) as session:
             for stmt in SCHEMA_STATEMENTS:
                 try:
