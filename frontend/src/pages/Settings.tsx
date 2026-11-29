@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Activity, Bell, Database, Save, Settings as SettingsIcon, Shield, Zap } from 'lucide-react'
-import { api } from '../api'
+import { api, API_BASE } from '../api'
 
 type Preferences = {
   sources: Record<string, boolean>
@@ -75,7 +75,7 @@ export function Settings() {
           memory: memoryRes.status === 'fulfilled' ? memoryRes.value : null,
         })
       })
-    fetch('/api/llm/models').then(r => r.json()).then(setModels).catch(() => setModels(null))
+    fetch(`${API_BASE}/llm/models`).then(r => r.json()).then(setModels).catch(() => setModels(null))
   }, [])
 
   const enabledSources = useMemo(

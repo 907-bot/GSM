@@ -1,4 +1,4 @@
-const API_BASE = '/api'
+export const API_BASE = ((import.meta as any).env?.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '/api'
 
 class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -45,7 +45,7 @@ export const api = {
     request<{ id: string; payload: Record<string, any> }>(`/papers/${encodeURIComponent(id)}`),
 
   summarizePaper: (id: string): EventSource => {
-    return new EventSource(`/api/papers/${encodeURIComponent(id)}/summarize`)
+    return new EventSource(`${API_BASE}/papers/${encodeURIComponent(id)}/summarize`)
   },
 
   extractKeyterms: (id: string) =>
@@ -267,7 +267,7 @@ export const api = {
     }),
 
   exportPaperFile: async (format: 'latex' | 'bibtex' | 'markdown', content: string, filename: string) => {
-    const res = await fetch('/api/papers/publish/export', {
+    const res = await fetch(`${API_BASE}/papers/publish/export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ format, content, filename }),

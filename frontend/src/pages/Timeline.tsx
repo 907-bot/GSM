@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { API_BASE } from '../api'
 
 interface PaperEvent {
   id: string
@@ -13,7 +14,7 @@ export function Timeline() {
   const { data, isLoading } = useQuery<{ papers: PaperEvent[] }>({
     queryKey: ['timeline-papers'],
     queryFn: async () => {
-      const response = await fetch('/api/papers?page=1&page_size=100&sort_by=published_at&sort_order=desc')
+      const response = await fetch(`${API_BASE}/papers?page=1&page_size=100&sort_by=published_at&sort_order=desc`)
       return response.json()
     },
   })

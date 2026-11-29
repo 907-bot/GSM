@@ -10,10 +10,13 @@ from celery import Celery
 from celery.schedules import crontab
 from config import settings
 
+effective_broker = getattr(settings, "REDIS_URL", None) or settings.CELERY_BROKER_URL
+effective_backend = getattr(settings, "REDIS_URL", None) or settings.CELERY_RESULT_BACKEND
+
 celery_app = Celery(
     "gsm_os",
-    broker=settings.CELERY_BROKER_URL,
-    backend=settings.CELERY_RESULT_BACKEND,
+    broker=effective_broker,
+    backend=effective_backend,
 )
 
 celery_app.conf.update(
@@ -34,6 +37,13 @@ celery_app.conf.update(
         "socket_timeout": 1,
         "retry_on_timeout": False,
     },
+    result_backend_transport_options={
+        "socket_connect_timeout": 1,
+        "socket_timeout": 1,
+        "retry_on_timeout": False,
+    },
+    redis_socket_timeout=1,
+    redis_socket_connect_timeout=1,
 )
 
 # Scheduled tasks

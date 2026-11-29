@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { API_BASE } from '../api'
 
 interface Message {
   role: 'user' | 'assistant'
@@ -16,7 +17,7 @@ const SUGGESTED_PROMPTS = [
 ]
 
 async function streamChat(messages: { role: string; content: string }[]): Promise<AsyncGenerator<string, void, unknown>> {
-  const response = await fetch('/api/llm/chat/stream', {
+  const response = await fetch(`${API_BASE}/llm/chat/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ messages, use_graph_context: true, max_context_papers: 5 }),

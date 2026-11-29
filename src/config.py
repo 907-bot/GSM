@@ -27,23 +27,27 @@ class Settings(BaseSettings):
     # OpenRouter: free frontier models — https://openrouter.ai
     OPENROUTER_API_KEY: Optional[str] = None
 
-    # Qdrant
+    # Qdrant (supports both local and Qdrant Cloud Free Tier)
     QDRANT_HOST: str = "localhost"
     QDRANT_PORT: int = 6333
     QDRANT_GRPC_PORT: int = 6334
     QDRANT_COLLECTION: str = "scientific_memory"
+    QDRANT_URL: Optional[str] = None
+    QDRANT_API_KEY: Optional[str] = None
+    QDRANT_PREFER_GRPC: bool = False
 
-    # Neo4j
+    # Neo4j (supports local bolt:// and Neo4j AuraDB Free neo4j+s://)
     NEO4J_URI: str = "bolt://localhost:7687"
     NEO4J_USER: str = "neo4j"
     NEO4J_PASSWORD: str = "password"
     NEO4J_DATABASE: str = "neo4j"  # Community Edition: use 'neo4j'; Enterprise: any name
 
-    # Redis
+    # Redis (supports local host/port and Upstash Serverless rediss:// URLs)
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
     REDIS_DB: int = 0
     REDIS_PASSWORD: Optional[str] = None
+    REDIS_URL: Optional[str] = None
 
     # Celery
     CELERY_BROKER_URL: str = "redis://localhost:6379/0"

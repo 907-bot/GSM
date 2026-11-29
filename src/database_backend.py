@@ -17,6 +17,9 @@ class DatabaseBackend(ABC):
     @abstractmethod
     async def close(self) -> None: ...
 
+    @abstractmethod
+    async def ping(self) -> bool: ...
+
     # ── User operations ────────────────────────────────────────────────
 
     @abstractmethod

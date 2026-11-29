@@ -204,6 +204,12 @@ class LLMService:
         try:
             client = self._get_groq_client()
             if client is None:
+                if getattr(settings, "OPENROUTER_API_KEY", None):
+                    logger.info("Groq key unset, routing to OpenRouter free models")
+                    return await self._chat_openrouter(messages, OPENROUTER_FREE_MODELS[0], temperature, max_tokens)
+                if getattr(settings, "HUGGINGFACE_API_KEY", None):
+                    logger.info("Groq key unset, routing to HuggingFace Inference API")
+                    return await self._chat_huggingface(messages, "mistralai/Mistral-7B-Instruct-v0.3", temperature, max_tokens)
                 logger.warning("Groq unavailable, trying Ollama")
                 return await self._chat_ollama(messages, OLLAMA_FREE_MODELS[0], temperature, max_tokens)
 
@@ -221,6 +227,12 @@ class LLMService:
             return content or ""
 
         except Exception as e:
+            if getattr(settings, "OPENROUTER_API_KEY", None):
+                logger.warning("Groq failed, failing over to OpenRouter", error=str(e))
+                return await self._chat_openrouter(messages, OPENROUTER_FREE_MODELS[0], temperature, max_tokens)
+            if getattr(settings, "HUGGINGFACE_API_KEY", None):
+                logger.warning("Groq failed, failing over to HuggingFace", error=str(e))
+                return await self._chat_huggingface(messages, "mistralai/Mistral-7B-Instruct-v0.3", temperature, max_tokens)
             logger.warning("Groq chat failed, trying Ollama", error=str(e))
             return await self._chat_ollama(messages, OLLAMA_FREE_MODELS[0], temperature, max_tokens)
 

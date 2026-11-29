@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { API_BASE } from '../api'
 
 export interface User {
   id: string
@@ -36,7 +37,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   login: async (email, password) => {
     set({ loading: true, error: null })
     try {
-      const response = await fetch('/api/auth/login', {
+      const response = await fetch(`${API_BASE}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -65,7 +66,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   register: async (name, email, password, role) => {
     set({ loading: true, error: null })
     try {
-      const response = await fetch('/api/auth/register', {
+      const response = await fetch(`${API_BASE}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email, password, role }),
@@ -95,7 +96,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const token = get().token
     if (token) {
       try {
-        await fetch('/api/auth/logout', {
+        await fetch(`${API_BASE}/auth/logout`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -117,7 +118,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
 
     try {
-      const response = await fetch('/api/auth/me', { headers })
+      const response = await fetch(`${API_BASE}/auth/me`, { headers })
 
       if (response.status === 401) {
         get().clearAuth()

@@ -132,18 +132,31 @@ class PostgresBackend(DatabaseBackend):
                 CREATE INDEX IF NOT EXISTS idx_hypotheses_source ON hypotheses(source_category);
             """)
 
+    async def _ensure_pool(self) -> None:
+        if self._pool is None:
+            await self.connect()
+
+    async def ping(self) -> bool:
+        await self._ensure_pool()
+        async with self._pool.acquire() as conn:  # type: ignore[union-attr]
+            await conn.fetchval("SELECT 1")
+        return True
+
     # ── Generic helpers ─────────────────────────────────────────────────
 
     async def _exec(self, sql: str, *args) -> str:
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:  # type: ignore[union-attr]
             return await conn.execute(sql, *args)
 
     async def _fetchrow(self, sql: str, *args) -> Optional[Dict[str, Any]]:
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:  # type: ignore[union-attr]
             row = await conn.fetchrow(sql, *args)
             return dict(row) if row else None
 
     async def _fetch(self, sql: str, *args) -> List[Dict[str, Any]]:
+        await self._ensure_pool()
         async with self._pool.acquire() as conn:  # type: ignore[union-attr]
             rows = await conn.fetch(sql, *args)
             return [dict(r) for r in rows]

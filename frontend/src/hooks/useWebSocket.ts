@@ -1,9 +1,9 @@
 import { useEffect, useRef, useCallback, useState } from 'react'
 
 const getWsBase = () => {
-  const envTarget = (import.meta as any).env?.VITE_API_TARGET
+  const envTarget = (import.meta as any).env?.VITE_API_URL || (import.meta as any).env?.VITE_API_TARGET
   if (envTarget) {
-    return envTarget.replace(/^http/, 'ws')
+    return envTarget.replace(/^http/, 'ws').replace(/\/$/, '')
   }
   if (typeof window !== 'undefined') {
     return `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`

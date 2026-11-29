@@ -1,0 +1,45 @@
+services:
+  # ────────────────────────────────────────────────────────────────────────────
+  # GSM-OS Backend Web Service (Render Free Tier - 512MB RAM, 0 cost)
+  # ────────────────────────────────────────────────────────────────────────────
+  - type: web
+    name: gsm-os-backend
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: "pip install -e ."
+    startCommand: "gsm serve --host 0.0.0.0 --port $PORT --workers 1"
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: ENVIRONMENT
+        value: production
+      - key: ALLOW_DEMO_MODE
+        value: "false"
+      - key: CORS_ORIGINS
+        value: "*"
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: JWT_ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "60"
+      - key: DEFAULT_LLM_PROVIDER
+        value: groq
+      - key: DEFAULT_LLM_MODEL
+        value: llama-3.3-70b-versatile
+      - key: GROQ_API_KEY
+        sync: false
+      - key: HUGGINGFACE_API_KEY
+        sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: NEO4J_URI
+        sync: false
+      - key: NEO4J_USER
+        value: neo4j
+      - key: NEO4J_PASSWORD
+        sync: false
+      - key: REDIS_URL
+        sync: false

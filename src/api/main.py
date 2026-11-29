@@ -107,14 +107,33 @@ app = FastAPI(
 
 
 # Middleware (order matters: first added = outermost)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS.split(","),
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+cors_origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
+if "*" in cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins or ["http://localhost:3000", "http://localhost:3003"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 app.add_middleware(RequestIDMiddleware)
+
+
+@app.middleware("http")
+async def handle_api_prefix_middleware(request: Request, call_next):
+    """Normalize /api/* URLs so requests work seamlessly with or without /api prefix."""
+    path = request.scope.get("path", "")
+    if path.startswith("/api/"):
+        request.scope["path"] = path[4:]  # e.g. /api/health -> /health
+    return await call_next(request)
 
 
 # Request/Response models
@@ -237,7 +256,8 @@ async def http_exception_handler(request: Request, exc: HTTPException):
         status_code=exc.status_code,
         content=ErrorResponse(
             error=f"HTTP_{exc.status_code}",
-            message=exc.detail,
+            message=str(exc.detail),
+            detail=exc.detail,
             request_id=request_id,
         ).model_dump(),
     )

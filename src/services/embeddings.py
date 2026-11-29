@@ -115,7 +115,7 @@ class EmbeddingService:
                 )
                 if embeddings is not None:
                     self.last_mode = "local"
-                    return embeddings.tolist()
+                    return [np.asarray(e, dtype=np.float32) for e in embeddings]
             except Exception as e:
                 logger.warning("Local batch embedding failed; using fallback embeddings", error=str(e))
         return [await self._embed_remote(text) for text in texts]

@@ -48,13 +48,24 @@ class EventQueue:
     async def _ensure_redis(self) -> aioredis.Redis:
         if self._redis is None:
             try:
-                self._redis = aioredis.Redis(
-                    host=settings.REDIS_HOST,
-                    port=settings.REDIS_PORT,
-                    db=settings.REDIS_DB + 1,
-                    password=settings.REDIS_PASSWORD or None,
-                    decode_responses=True,
-                )
+                redis_url = getattr(settings, "REDIS_URL", None)
+                if redis_url:
+                    self._redis = aioredis.from_url(
+                        redis_url,
+                        decode_responses=True,
+                        socket_connect_timeout=2,
+                        socket_timeout=2,
+                    )
+                else:
+                    self._redis = aioredis.Redis(
+                        host=settings.REDIS_HOST,
+                        port=settings.REDIS_PORT,
+                        db=settings.REDIS_DB + 1,
+                        password=settings.REDIS_PASSWORD or None,
+                        decode_responses=True,
+                        socket_connect_timeout=2,
+                        socket_timeout=2,
+                    )
                 await self._redis.ping()
                 logger.info("EventQueue connected to Redis")
             except Exception as e:
